@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 pub mod config;
+pub mod copia;
 pub mod http;
 pub mod item;
 pub mod soul;

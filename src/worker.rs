@@ -1,13 +1,19 @@
 //! The image worker: claim at step render, POST Iris /render, keep the PNGs
-//! in `.horae/spool/`, move to step deliver. Delivery (POST pand
-//! /stores/{id}/media) runs only when `deliver = true` in the config.
+//! in `.horae/spool/`, move to step deliver. Delivery (stamp the copia block,
+//! POST pand /stores/{id}/media) runs only when `deliver = true` in the config.
 //!
 //! A refusal that is not the item's fault (Iris or pand down, busy, 5xx)
 //! puts it back in line with no attempt used. A 4xx counts an attempt, and
 //! the item fails at `max_attempts`.
+//!
+//! Each picture has its own Moment id and spool file (`{moment}.png`). Before
+//! a picture is sent, pand is asked whether it already holds one linked to
+//! that Moment: pand gives every upload a fresh id, so a resend after a lost
+//! reply would store the picture twice. Found means adopted, nothing sent.
 
 use crate::config::Config;
-use crate::item::{Process, Status, Step};
+use crate::copia;
+use crate::item::{now, Process, QueueItem, Status, Step};
 use crate::soul::Soul;
 use base64::Engine;
 use std::sync::Arc;
@@ -68,13 +74,83 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
     }).collect()
 }
 
+/// One spooled picture: where it is, its Moment, when it first hit disk.
+struct Spooled { path: String, moment: String, spooled: chrono::DateTime<chrono::FixedOffset> }
+
+fn spooled(item: &QueueItem) -> Vec<Spooled> {
+    let list = item.payload.get("spool").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let base = moment_base(item);
+    let ids = copia::moment_ids(&base, list.len());
+    list.iter().zip(ids).filter_map(|(v, fallback)| {
+        if let Some(path) = v.as_str() {
+            // Written before Moments were per picture: a bare path.
+            let spooled = std::fs::metadata(path).and_then(|m| m.modified()).ok()
+                .map(|t| chrono::DateTime::<chrono::Local>::from(t).fixed_offset()).unwrap_or(item.updated_date);
+            return Some(Spooled { path: path.to_string(), moment: fallback, spooled });
+        }
+        Some(Spooled {
+            path: v.get("path")?.as_str()?.to_string(),
+            moment: v.get("moment")?.as_str()?.to_string(),
+            spooled: chrono::DateTime::parse_from_rfc3339(v.get("spooledDate")?.as_str()?).ok()?,
+        })
+    }).collect()
+}
+
+fn moment_base(item: &QueueItem) -> String {
+    item.payload.get("momentId").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .map(String::from).unwrap_or_else(|| item.id.clone())
+}
+
+fn bracket(iri: &str) -> String {
+    match iri.strip_prefix("https://repolex.ai/") { Some(rest) => rest.to_string(), None => iri.to_string() }
+}
+
+/// The pand id of a picture already stored for this Moment, if any. A lookup
+/// that fails is a bounce: not knowing is a reason to wait, never to send.
+fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str) -> Result<Option<String>, Failure> {
+    let query = format!(
+        "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
+         <https://repolex.ai/ontology/subtexture/relatedToId> }} GRAPH ?g {{ ?media ?link <{m}> }} }} LIMIT 2",
+        p = copia::PAN_NS, m = copia::moment_iri(moment));
+    let resp = http.get(format!("{}/stores/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.id))
+        .query(&[("query", query)]).header("Accept", "application/sparql-results+json")
+        .timeout(DELIVER_TIMEOUT).send().map_err(classify)?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body: String = resp.text().unwrap_or_default().chars().take(300).collect();
+        return Err(Failure::Bounce(format!("pand lookup {status}: {body}")));
+    }
+    let json: serde_json::Value = resp.json().map_err(|e| Failure::Bounce(format!("pand lookup unreadable: {e}")))?;
+    let rows = json.pointer("/results/bindings").and_then(|b| b.as_array())
+        .ok_or_else(|| Failure::Bounce(format!("pand lookup had no results: {json}")))?;
+    let found: Vec<String> = rows.iter().filter_map(|r| r.pointer("/media/value")?.as_str().map(bracket)).collect();
+    if found.len() > 1 {
+        eprintln!("horaed: pand already holds {} pictures for Moment {moment}; adopting {}", found.len(), found[0]);
+    }
+    Ok(found.into_iter().next())
+}
+
 fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>) -> Result<String, Failure> {
     let url = format!("{}/stores/{}/media", cfg.pan_url.trim_end_matches('/'), soul.id);
     let resp = http.post(url).timeout(DELIVER_TIMEOUT).header("Content-Type", "image/png").body(png).send().map_err(classify)?;
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
-    let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Refused(format!("pand receipt has no id: {json}")))?;
+    let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
+    if json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
+        eprintln!("horaed: pand stored {id} but read nothing from its XMP: the copia block did not land");
+    }
     let short = id.trim_start_matches('<').trim_end_matches('>');
     Ok(if short.contains('/') { short.to_string() } else { format!("pan/Image/{short}") })
+}
+
+/// Deliver one picture: adopt what pand already holds, else stamp and send.
+fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled) -> Result<String, Failure> {
+    if let Some(found) = find_in_pan(cfg, http, soul, &s.moment)? {
+        eprintln!("horaed: {} Moment {} already in pand as {found}, sending nothing", item.id, s.moment);
+        return Ok(found);
+    }
+    let png = std::fs::read(&s.path).map_err(|e| Failure::Refused(format!("spool file {}: {e}", s.path)))?;
+    let stamped = copia::stamp(&png, &copia::build(item, &s.moment, &s.spooled)).map_err(Failure::Refused)?;
+    deliver(cfg, http, soul, stamped)
 }
 
 /// What happens to an item after a failure at `step`.
@@ -106,12 +182,16 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                 let bounced = match render(cfg, http, &item.payload) {
                     Ok(pngs) => {
                         let mut paths = Vec::new();
-                        for (n, png) in pngs.iter().enumerate() {
-                            let path = soul.spool.join(format!("{}-{}.png", item.id, n + 1));
+                        let moments = copia::moment_ids(&moment_base(&item), pngs.len());
+                        for (moment, png) in moments.iter().zip(&pngs) {
+                            let path = soul.spool.join(format!("{moment}.png"));
                             if let Err(e) = std::fs::write(&path, png) {
                                 return (true, fail(cfg, soul, &item.id, Step::Render, Failure::Bounce(format!("spool write: {e}"))));
                             }
-                            paths.push(path.display().to_string());
+                            paths.push(serde_json::json!({
+                                "path": path.display().to_string(), "moment": moment,
+                                "spooledDate": copia::pan_date(&now()),
+                            }));
                         }
                         let r = soul.update(&item.id, |i| {
                             i.payload["spool"] = serde_json::json!(paths);
@@ -138,15 +218,13 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
         }
         match soul.claim(Process::Image, Step::Deliver, name) {
             Ok(Some(item)) => {
-                let spool: Vec<String> = item.payload.get("spool").and_then(|s| s.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                let spool = spooled(&item);
+                if spool.is_empty() {
+                    return (true, fail(cfg, soul, &item.id, Step::Deliver, Failure::Refused("nothing in payload.spool to deliver".into())));
+                }
                 let mut delivered = Vec::new();
-                for path in &spool {
-                    let png = match std::fs::read(path) {
-                        Ok(b) => b,
-                        Err(e) => return (true, fail(cfg, soul, &item.id, Step::Deliver, Failure::Refused(format!("spool file {path}: {e}")))),
-                    };
-                    match deliver(cfg, http, soul, png) {
+                for s in &spool {
+                    match deliver_one(cfg, http, soul, &item, s) {
                         Ok(id) => delivered.push(id),
                         Err(f) => return (true, fail(cfg, soul, &item.id, Step::Deliver, f)),
                     }
@@ -160,7 +238,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                     Ok(())
                 });
                 if r.is_ok() {
-                    for path in &spool { let _ = std::fs::remove_file(path); }
+                    for s in &spool { let _ = std::fs::remove_file(&s.path); }
                     eprintln!("horaed: {} completed: {}", item.id, delivered.join(", "));
                 }
                 return (true, false);

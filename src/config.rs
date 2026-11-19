@@ -12,8 +12,8 @@ pub struct Config {
     pub render_url: String,
     /// pand.
     pub pan_url: String,
-    /// Hand finished pictures to pand. Off until the copia block that pand
-    /// reads is stamped into the PNG; until then they wait at step deliver.
+    /// Hand finished pictures to pand, each carrying the copia block
+    /// (src/copia.rs). Off: they wait at step deliver in `.horae/spool/`.
     pub deliver: bool,
     pub max_attempts: u32,
     /// How many renders run at once.
