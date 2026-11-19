@@ -1,0 +1,17 @@
+[package]
+name = "horae2"
+version = "0.0.1"
+edition = "2021"
+description = "Horae, rebuilt in Rust: the always-on work queue for Subtexture. Renders, clips and dreams, one graph per soul, queue files as the record."
+license = "Apache-2.0"
+repository = "https://github.com/repolex-ai/horae2"
+
+[[bin]]
+name = "horae"
+path = "src/main.rs"
+
+[dependencies]
+# Planned, added as each lands:
+#   oxigraph  - one store per soul at .horae/_ignore/oxigraph (same version as pan)
+#   calamus   - m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
+#               so Horae speaks the same query language as pand and syrinx
