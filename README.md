@@ -11,6 +11,13 @@ then done.
 **Status:** not running yet. The Python Horae (`repolex-ai/horae`) serves port
 1217 until the switch. When horae2 replaces it, this repo becomes `horae`.
 
-## Build
+## Run
 
     cargo build --release
+    horae start     # brings up horaed, the daemon
+    horae stop      # takes it down
+
+`horaed` is the daemon. `horae` is the command line. The daemon's pid file and
+log live in `~/.local/state/horae2/`.
+
+The vocabulary lives in `ontology/horae.ttl`.

@@ -1,0 +1,19 @@
+@prefix horae: <https://repolex.ai/ontology/horae/> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# HORAE ONTOLOGY — the work queue's vocabulary
+# =============================================================================
+# The whole of what Horae may say about a request it holds: renders, clips and
+# dreams. Code implements this file; it never adds to it.
+#
+# Empty on purpose until the request vocabulary is ruled (goodlux, then tr1p).
+# The Python engine's draft (repolex-ai/horae, ontology/horae/horae.ttl,
+# 0.2.0-draft, one class horae:RenderTicket) is the starting reference, not
+# the answer.
+
+<https://repolex.ai/ontology/horae/> a owl:Ontology ;
+    rdfs:label "Horae" ;
+    owl:versionInfo "0.0.1" .

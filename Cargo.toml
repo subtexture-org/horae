@@ -6,12 +6,26 @@ description = "Horae, rebuilt in Rust: the always-on work queue for Subtexture. 
 license = "Apache-2.0"
 repository = "https://github.com/repolex-ai/horae2"
 
+[lib]
+name = "horae2"
+path = "src/lib.rs"
+
+[[bin]]
+name = "horaed"
+path = "src/bin/horaed.rs"
+
 [[bin]]
 name = "horae"
-path = "src/main.rs"
+path = "src/bin/horae.rs"
 
 [dependencies]
 # Planned, added as each lands:
 #   oxigraph  - one store per soul at .horae/_ignore/oxigraph (same version as pan)
 #   calamus   - m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
-#               so Horae speaks the same query language as pand and syrinx
+#               so Horae speaks the same query language as pand and syrinx.
+#               m4xx sends the exact line. Order per query: parse (store base)
+#               -> calamus::bind -> calamus::names -> calamus::rewrite -> oxigraph
+#               SparqlEvaluator::for_query; no print and re-parse. Index built
+#               once at start from the ontology Turtle, never from data. Only
+#               the public query route and CLI go through rewrite, not the
+#               claim/queue queries. rewrite Err -> refuse, never run unrewritten.
