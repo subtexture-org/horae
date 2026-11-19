@@ -3,6 +3,12 @@
 
 use std::path::PathBuf;
 
+pub mod config;
+pub mod http;
+pub mod item;
+pub mod soul;
+pub mod worker;
+
 /// Horae's own vocabulary, compiled in, so the query index is built from the
 /// ontology and never from the data.
 pub const HORAE_TTL: &str = include_str!("../ontology/horae.ttl");

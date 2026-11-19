@@ -1,0 +1,224 @@
+//! horaed's routes. The store is in every path; there is no default store.
+//!
+//!   GET  /health
+//!   GET  /stores
+//!   POST /stores/{id}/queue                 add an item
+//!   GET  /stores/{id}/queue[?since=RFC3339] list items (changed since, oldest first)
+//!   GET  /stores/{id}/queue/{item}
+//!   POST /stores/{id}/queue/{item}/cancel   only while queued
+//!   GET|POST /stores/{id}/sparql            read-only SPARQL, rewritten by calamus
+
+use crate::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
+use crate::soul::Soul;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, FixedOffset};
+use oxigraph::model::GraphName;
+use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
+use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct App {
+    pub souls: Vec<Arc<Soul>>,
+    pub index: calamus::Index,
+    pub started: DateTime<FixedOffset>,
+}
+
+type Shared = Arc<App>;
+
+fn error(code: StatusCode, msg: impl ToString) -> Response {
+    (code, Json(serde_json::json!({ "error": msg.to_string() }))).into_response()
+}
+
+fn soul(app: &App, id: &str) -> Result<Arc<Soul>, Response> {
+    app.souls.iter().find(|s| s.id == id || s.username.as_deref() == Some(id)).cloned()
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no store {id}")))
+}
+
+pub fn router(app: Shared) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/stores", get(stores))
+        .route("/stores/{id}/queue", post(add).get(list))
+        .route("/stores/{id}/queue/{item}", get(one))
+        .route("/stores/{id}/queue/{item}/cancel", post(cancel))
+        .route("/stores/{id}/sparql", get(sparql_get).post(sparql_post))
+        .with_state(app)
+}
+
+async fn health(State(app): State<Shared>) -> Response {
+    let stores: Vec<_> = app.souls.iter().map(|s| serde_json::json!({
+        "id": s.id, "username": s.username, "counts": s.counts(),
+    })).collect();
+    Json(serde_json::json!({
+        "service": "horaed", "version": env!("CARGO_PKG_VERSION"),
+        "started": app.started.to_rfc3339(), "stores": stores,
+    })).into_response()
+}
+
+async fn stores(State(app): State<Shared>) -> Response {
+    Json(app.souls.iter().map(|s| serde_json::json!({
+        "id": s.id, "username": s.username, "root": s.root, "base": s.base,
+    })).collect::<Vec<_>>()).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewItem {
+    process: Process,
+    #[serde(default)]
+    origin: Option<Origin>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    priority: Option<i64>,
+    #[serde(default)]
+    related_to_id: Vec<String>,
+    #[serde(default)]
+    payload: serde_json::Value,
+}
+
+async fn add(State(app): State<Shared>, Path(id): Path<String>, Json(new): Json<NewItem>) -> Response {
+    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    if !new.payload.is_null() && !new.payload.is_object() {
+        return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
+    }
+    let has = |k: &str| new.payload.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty());
+    let step = match new.process {
+        Process::Image if has("prompt") => Some(Step::Render),
+        Process::Image if has("conversation") => Some(Step::Compose),
+        Process::Image => return error(StatusCode::BAD_REQUEST, "an image item needs payload.prompt or payload.conversation"),
+        // Clips and dreams are kept and shown; no worker takes them yet.
+        Process::Clip | Process::Dream => None,
+    };
+    let at = now();
+    let item = QueueItem {
+        id: new_id(), title: new.title, description: new.description,
+        created_date: at, updated_date: at, related_to_id: new.related_to_id,
+        process: new.process, origin: new.origin.unwrap_or(Origin::Direct),
+        status: Status::Queued, step, priority: new.priority.unwrap_or(1),
+        claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
+        payload: if new.payload.is_null() { serde_json::json!({}) } else { new.payload },
+    };
+    match tokio::task::spawn_blocking(move || soul.add(item)).await {
+        Ok(Ok(item)) => (StatusCode::CREATED, Json(item)).into_response(),
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct Since { since: Option<String> }
+
+async fn list(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<Since>) -> Response {
+    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    let since = match q.since.as_deref().map(DateTime::parse_from_rfc3339) {
+        None => None,
+        Some(Ok(t)) => Some(t),
+        Some(Err(e)) => return error(StatusCode::BAD_REQUEST, format!("since: {e}")),
+    };
+    let snapshot = now();
+    let mut items = soul.list();
+    if let Some(t) = since {
+        items.retain(|i| i.updated_date >= t);
+        items.sort_by_key(|i| i.updated_date);
+    }
+    Json(serde_json::json!({ "snapshot": snapshot.to_rfc3339(), "store": soul.id, "items": items })).into_response()
+}
+
+async fn one(State(app): State<Shared>, Path((id, item)): Path<(String, String)>) -> Response {
+    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    match soul.get(&item) {
+        Some(i) => Json(i).into_response(),
+        None => error(StatusCode::NOT_FOUND, format!("no queue item {item}")),
+    }
+}
+
+async fn cancel(State(app): State<Shared>, Path((id, item)): Path<(String, String)>) -> Response {
+    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    let result = tokio::task::spawn_blocking(move || soul.update(&item, |i| {
+        if i.status != Status::Queued {
+            anyhow::bail!("only a queued item can be cancelled; this one is {}", i.status.as_str());
+        }
+        let step = i.step;
+        i.moved(Status::Cancelled, step);
+        Ok(())
+    })).await;
+    match result {
+        Ok(Ok(i)) => Json(i).into_response(),
+        Ok(Err(e)) => error(StatusCode::CONFLICT, e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn sparql_get(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
+    match q.get("query") {
+        Some(text) => sparql(app, id, text.clone()).await,
+        None => error(StatusCode::BAD_REQUEST, "missing ?query="),
+    }
+}
+
+async fn sparql_post(State(app): State<Shared>, Path(id): Path<String>, headers: axum::http::HeaderMap, body: String) -> Response {
+    let form = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+    let text = if form {
+        match serde_urlencoded_query(&body) { Some(q) => q, None => return error(StatusCode::BAD_REQUEST, "missing query=") }
+    } else { body };
+    sparql(app, id, text).await
+}
+
+fn serde_urlencoded_query(body: &str) -> Option<String> {
+    serde_urlencoded::from_str::<HashMap<String, String>>(body).ok()?.remove("query")
+}
+
+const PROLOGUE: &str = "PREFIX horae: <https://repolex.ai/ontology/horae/>\n\
+PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>\n\
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n";
+
+/// Parse with the store's base, rewrite with calamus, evaluate with the
+/// default view = the unnamed graph plus Horae's graph. Any error refuses.
+async fn sparql(app: Shared, id: String, text: String) -> Response {
+    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), String> {
+        let parser = spargebra::SparqlParser::new().with_base_iri(&soul.base).map_err(|e| e.to_string())?;
+        let mut query = parser.parse_query(&format!("{PROLOGUE}{text}")).map_err(|e| format!("SPARQL error: {e}"))?;
+        calamus::rewrite(&mut query, &app.index, &calamus::Options { ontology_graph_prefixes: vec![], ontology_graphs: vec![] })
+            .map_err(|e| format!("SPARQL error: refused, cannot prepare this query: {e}"))?;
+        let mut prepared = SparqlEvaluator::new().for_query(query);
+        prepared.dataset_mut().set_default_graph(vec![GraphName::DefaultGraph, soul.graph.clone()]);
+        let results = prepared.on_store(&soul.store).execute().map_err(|e| format!("SPARQL error: {e}"))?;
+        let mut out = Vec::new();
+        match results {
+            QueryResults::Solutions(solutions) => {
+                let mut w = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
+                    .serialize_solutions_to_writer(&mut out, solutions.variables().to_vec()).map_err(|e| e.to_string())?;
+                for s in solutions { w.serialize(&s.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; }
+                w.finish().map_err(|e| e.to_string())?;
+                Ok((out, "application/sparql-results+json"))
+            }
+            QueryResults::Boolean(b) => {
+                QueryResultsSerializer::from_format(QueryResultsFormat::Json)
+                    .serialize_boolean_to_writer(&mut out, b).map_err(|e| e.to_string())?;
+                Ok((out, "application/sparql-results+json"))
+            }
+            QueryResults::Graph(triples) => {
+                let mut s = String::new();
+                for t in triples { s.push_str(&format!("{} .\n", t.map_err(|e| e.to_string())?)); }
+                Ok((s.into_bytes(), "application/n-triples"))
+            }
+        }
+    }).await;
+    match result {
+        Ok(Ok((bytes, kind))) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+        Ok(Err(e)) => error(StatusCode::BAD_REQUEST, e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}

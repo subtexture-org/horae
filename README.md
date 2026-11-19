@@ -17,7 +17,28 @@ then done.
     horae start     # brings up horaed, the daemon
     horae stop      # takes it down
 
-`horaed` is the daemon. `horae` is the command line. The daemon's pid file and
-log live in `~/.local/state/horae2/`.
+`horaed` is the daemon. `horae` is the command line. Settings are in
+`~/.config/horae2/config.toml` (port, Iris, pand, which soul folders). The
+daemon's pid file and log are in `~/.local/state/horae2/`.
 
-The vocabulary lives in `ontology/horae.ttl`.
+## Where things live
+
+For each soul, inside its own `.horae/` folder (git-ignored):
+
+- `files/{id}.json` — one file per queue item. The record. Never deleted.
+- `oxigraph/` — the graph, rebuilt from the files at every start.
+- `spool/` — finished pictures waiting to be handed to pand.
+
+## Routes
+
+    GET  /health
+    GET  /stores
+    POST /stores/{id}/queue                  add an item
+    GET  /stores/{id}/queue[?since=RFC3339]  list items
+    GET  /stores/{id}/queue/{item}
+    POST /stores/{id}/queue/{item}/cancel    while queued
+    GET|POST /stores/{id}/sparql             read-only SPARQL
+
+An image item: `{"process": "image", "origin": "direct", "payload": {"prompt": "..."}}`.
+
+The vocabulary is `ontology/horae.ttl`.

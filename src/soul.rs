@@ -1,0 +1,195 @@
+//! One soul's queue: files in `<soul>/.horae/files/`, the graph beside them in
+//! `<soul>/.horae/oxigraph/`. `.horae/` is git-ignored in every soul repo.
+//!
+//! The file is the record and is never deleted. Every change writes the file
+//! first (atomically: temp file, then rename), then replaces the item's
+//! statements in the graph in one transaction. At start the graph is rebuilt
+//! from the files, so the graph can always be thrown away.
+
+use crate::item::{now, Process, QueueItem, Status, Step, HORAE};
+use anyhow::{anyhow, Context, Result};
+use oxigraph::model::{GraphName, Literal, NamedNode, NamedOrBlankNodeRef, Quad};
+use oxigraph::store::Store;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+pub struct Soul {
+    /// The store's id in routes: the repo's genesis sha (what pand uses today).
+    pub id: String,
+    pub root: PathBuf,
+    /// `https://repolex.ai/{squad}/{user}/`, or `https://repolex.ai/` until
+    /// the repo has a squad and username.
+    pub base: String,
+    pub username: Option<String>,
+    pub files: PathBuf,
+    pub spool: PathBuf,
+    pub store: Store,
+    pub graph: GraphName,
+    /// What the files say, held in memory. The one lock around every change,
+    /// so a claim can never be taken twice.
+    items: Mutex<BTreeMap<String, QueueItem>>,
+}
+
+fn repo_value(root: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(".lex/repo.yml")).ok()?;
+    text.lines().find_map(|line| {
+        let rest = line.strip_prefix(key)?.strip_prefix(':')?;
+        let v = rest.trim().trim_matches('"').trim_matches('\'');
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+
+impl Soul {
+    pub fn open(root: &Path) -> Result<Soul> {
+        let root = root.canonicalize().with_context(|| format!("soul folder {}", root.display()))?;
+        let id = repo_value(&root, "genesis_sha")
+            .ok_or_else(|| anyhow!("{}: no genesis_sha in .lex/repo.yml", root.display()))?;
+        let squad = repo_value(&root, "squad");
+        let username = repo_value(&root, "username");
+        let base = match (&squad, &username) {
+            (Some(s), Some(u)) => format!("https://repolex.ai/{s}/{u}/"),
+            _ => "https://repolex.ai/".to_string(),
+        };
+        let dir = root.join(".horae");
+        let files = dir.join("files");
+        let spool = dir.join("spool");
+        std::fs::create_dir_all(&files)?;
+        std::fs::create_dir_all(&spool)?;
+        let store = Store::open(dir.join("oxigraph"))
+            .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
+        let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
+        let soul = Soul { id, root, base, username, files, spool, store, graph, items: Mutex::new(BTreeMap::new()) };
+        soul.ingest()?;
+        Ok(soul)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
+        self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Rebuild the graph from the files. A claim held when horaed stopped is
+    /// released: one daemon, so nobody else can still be working on it.
+    fn ingest(&self) -> Result<()> {
+        self.store.clear()?;
+        self.describe_graph()?;
+        let mut loaded = BTreeMap::new();
+        for entry in std::fs::read_dir(&self.files)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            match serde_json::from_str::<QueueItem>(&text) {
+                Ok(item) => { loaded.insert(item.id.clone(), item); }
+                Err(e) => eprintln!("horaed: {} skipped, not a queue item: {e}", path.display()),
+            }
+        }
+        let mut released = 0;
+        for item in loaded.values_mut() {
+            if item.status == Status::Running {
+                let step = item.step;
+                item.moved(Status::Queued, step);
+                self.write_file(item)?;
+                released += 1;
+            }
+            self.write_graph(item)?;
+        }
+        let count = loaded.len();
+        *self.lock() = loaded;
+        eprintln!("horaed: {} — {count} item(s) from files, {released} claim(s) released, base {}",
+            self.root.display(), self.base);
+        Ok(())
+    }
+
+    /// The one statement-set the unnamed graph holds: what this store's graph is.
+    fn describe_graph(&self) -> Result<()> {
+        let GraphName::NamedNode(g) = &self.graph else { unreachable!() };
+        let t = |l: &str| NamedNode::new_unchecked(format!("{HORAE}{l}"));
+        let mut tx = self.store.start_transaction()?;
+        tx.insert(&Quad::new(g.clone(), oxigraph::model::vocab::rdf::TYPE.into_owned(), t("NamedGraph"), GraphName::DefaultGraph));
+        tx.insert(&Quad::new(g.clone(), t("visibility"), Literal::new_simple_literal("private"), GraphName::DefaultGraph));
+        if let Some(user) = &self.username {
+            let owner = NamedNode::new_unchecked(format!("{}soul/Soul/{user}", self.base));
+            tx.insert(&Quad::new(g.clone(), t("owner"), owner, GraphName::DefaultGraph));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_file(&self, item: &QueueItem) -> Result<()> {
+        let path = self.files.join(format!("{}.json", item.id));
+        let tmp = self.files.join(format!(".{}.json.tmp", item.id));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(item)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn write_graph(&self, item: &QueueItem) -> Result<()> {
+        let subject = item.subject(&self.base);
+        let old: Vec<Quad> = self.store
+            .quads_for_pattern(Some(NamedOrBlankNodeRef::from(subject.as_ref())), None, None, Some(self.graph.as_ref()))
+            .collect::<Result<_, _>>()?;
+        let mut tx = self.store.start_transaction()?;
+        for q in &old { tx.remove(q); }
+        for q in item.quads(&self.base, &self.graph) { tx.insert(&q); }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// File first, then graph, then memory.
+    fn save(&self, items: &mut BTreeMap<String, QueueItem>, item: QueueItem) -> Result<QueueItem> {
+        self.write_file(&item)?;
+        self.write_graph(&item)?;
+        items.insert(item.id.clone(), item.clone());
+        Ok(item)
+    }
+
+    pub fn add(&self, item: QueueItem) -> Result<QueueItem> {
+        let mut items = self.lock();
+        self.save(&mut items, item)
+    }
+
+    pub fn get(&self, id: &str) -> Option<QueueItem> {
+        self.lock().get(id).cloned()
+    }
+
+    pub fn list(&self) -> Vec<QueueItem> {
+        let mut all: Vec<QueueItem> = self.lock().values().cloned().collect();
+        all.sort_by_key(|i| i.created_date);
+        all
+    }
+
+    pub fn counts(&self) -> BTreeMap<&'static str, usize> {
+        let mut c = BTreeMap::new();
+        for i in self.lock().values() {
+            *c.entry(i.status.as_str()).or_insert(0) += 1;
+        }
+        c
+    }
+
+    /// Change an item under the lock. `f` returns Err to refuse the change.
+    pub fn update(&self, id: &str, f: impl FnOnce(&mut QueueItem) -> Result<()>) -> Result<QueueItem> {
+        let mut items = self.lock();
+        let mut item = items.get(id).cloned().ok_or_else(|| anyhow!("no queue item {id}"))?;
+        f(&mut item)?;
+        item.updated_date = now();
+        self.save(&mut items, item)
+    }
+
+    /// The next queued item of this process at this step: lowest priority
+    /// number first, then oldest. Marked running in the same lock.
+    pub fn claim(&self, process: Process, step: Step, by: &str) -> Result<Option<QueueItem>> {
+        let mut items = self.lock();
+        let next = items.values()
+            .filter(|i| i.status == Status::Queued && i.process == process && i.step == Some(step))
+            .min_by_key(|i| (i.priority, i.created_date))
+            .map(|i| i.id.clone());
+        let Some(id) = next else { return Ok(None) };
+        let mut item = items[&id].clone();
+        item.moved(Status::Running, Some(step));
+        item.claimed_date = Some(now());
+        item.claimed_by = Some(by.to_string());
+        self.save(&mut items, item).map(Some)
+    }
+}

@@ -1,15 +1,52 @@
 //! horaed — the Horae daemon. Started and stopped by `horae start` / `horae stop`.
+//!
+//! Opens every configured soul's queue (files + graph), starts the image
+//! workers, and serves the routes in `http.rs`.
 
-fn main() {
-    let index = match horae2::query_index() {
-        Ok(index) => index,
-        Err(e) => { eprintln!("horaed: {e}"); std::process::exit(1) }
-    };
-    let (properties, classes) = index.len();
-    eprintln!("horaed: query index built: {properties} properties and {classes} classes asked for under other names");
-    eprintln!("horaed {} up (pid {}): no work yet; the Python Horae on :1217 is live",
-        env!("CARGO_PKG_VERSION"), std::process::id());
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
+use std::sync::Arc;
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("horaed: {e:#}");
+        std::process::exit(1);
     }
+}
+
+async fn run() -> anyhow::Result<()> {
+    let cfg = horae2::config::load()?;
+    let index = horae2::query_index().map_err(anyhow::Error::msg)?;
+    let (properties, classes) = index.len();
+    eprintln!("horaed {} (pid {}): query index built: {properties} properties and {classes} classes",
+        env!("CARGO_PKG_VERSION"), std::process::id());
+
+    let mut souls = Vec::new();
+    for root in &cfg.souls {
+        match horae2::soul::Soul::open(root) {
+            Ok(s) => souls.push(Arc::new(s)),
+            Err(e) => eprintln!("horaed: {} not opened: {e:#}", root.display()),
+        }
+    }
+    if souls.is_empty() {
+        anyhow::bail!("no soul opened; list soul folders under souls = [...] in {}", horae2::config::path().display());
+    }
+    let mut ids: Vec<&str> = souls.iter().map(|s| s.id.as_str()).collect();
+    ids.sort();
+    if ids.windows(2).any(|w| w[0] == w[1]) {
+        anyhow::bail!("two soul folders share one genesis sha; refusing to start");
+    }
+
+    horae2::worker::spawn(cfg.clone(), souls.clone());
+
+    let app = Arc::new(horae2::http::App { souls, index, started: horae2::item::now() });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await?;
+    eprintln!("horaed: listening on http://127.0.0.1:{} (deliver to pand: {})", cfg.port, if cfg.deliver { "on" } else { "off" });
+    axum::serve(listener, horae2::http::router(app))
+        .with_graceful_shutdown(async {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+            eprintln!("horaed: stopping");
+        })
+        .await?;
+    Ok(())
 }
