@@ -150,8 +150,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "calamus"
-version = "0.1.1"
-source = "git+https://github.com/repolex-ai/calamus#00d5e5acd0ec4d2e55c9afe809052c3030dae73e"
+version = "0.1.2"
+source = "git+https://github.com/repolex-ai/calamus#3d94fd0cb1497eb7c4122df5b9a45af24f5501ec"
 dependencies = [
  "oxrdf",
  "oxttl",
@@ -880,6 +880,7 @@ dependencies = [
  "oxrdfio",
  "oxrocksdb-sys",
  "oxsdatatypes",
+ "rand 0.8.8",
  "rand 0.9.5",
  "rustc-hash",
  "siphasher",
@@ -927,7 +928,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxsdatatypes",
- "rand 0.9.5",
+ "rand 0.8.8",
  "sha2",
  "thiserror",
 ]
@@ -1573,7 +1574,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "oxsdatatypes",
- "rand 0.9.5",
+ "rand 0.8.8",
  "regex",
  "rustc-hash",
  "sha1",
@@ -1594,7 +1595,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "peg",
- "rand 0.9.5",
+ "rand 0.8.8",
  "thiserror",
 ]
 
@@ -1605,7 +1606,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c1d1327a49bef5f6f294a2ddcf01635c5449a0654e9a35d3f50d7a45e4ecc78"
 dependencies = [
  "oxrdf",
- "rand 0.9.5",
+ "rand 0.8.8",
  "spargebra",
 ]
 
