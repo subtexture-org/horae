@@ -19,13 +19,16 @@ name = "horae"
 path = "src/bin/horae.rs"
 
 [dependencies]
-# Planned, added as each lands:
-#   oxigraph  - one store per soul at .horae/_ignore/oxigraph (same version as pan)
-#   calamus   - m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
-#               so Horae speaks the same query language as pand and syrinx.
-#               m4xx sends the exact line. Order per query: parse (store base)
+# oxigraph: one store per soul at .horae/_ignore/oxigraph (same line as pan, so
+# cargo shares one spargebra with calamus).
+oxigraph = { version = "0.5.6", features = ["rdf-12"] }
+spargebra = "0.4"
+# calamus: m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
+# so Horae speaks the same query language as pand and syrinx. Faults go to
+# m4xx; never copy its code out. Order per query: parse (store base)
 #               -> calamus::bind -> calamus::names -> calamus::rewrite -> oxigraph
 #               SparqlEvaluator::for_query; no print and re-parse. Index built
 #               once at start from the ontology Turtle, never from data. Only
 #               the public query route and CLI go through rewrite, not the
 #               claim/queue queries. rewrite Err -> refuse, never run unrewritten.
+calamus = { git = "https://github.com/repolex-ai/calamus", features = ["turtle"] }
