@@ -47,8 +47,8 @@ dependencies = [
 
 [[package]]
 name = "calamus"
-version = "0.1.0"
-source = "git+https://github.com/repolex-ai/calamus#09328b0c75cf9925247f47ef2e021dcf5241a535"
+version = "0.1.1"
+source = "git+https://github.com/repolex-ai/calamus#00d5e5acd0ec4d2e55c9afe809052c3030dae73e"
 dependencies = [
  "oxrdf",
  "oxttl",
