@@ -21,7 +21,7 @@
 # subtexture.ttl (the canonical one; ravel and git-lex-kit-base carry the same
 # bytes). Refresh it from there; never edit it here.
 
-<https://repolex.ai/ontology/horae/> a owl:Ontology ;
+<https://repolex.ai/ontology/horae> a owl:Ontology ;
     rdfs:label "Horae" ;
-    owl:imports <https://repolex.ai/ontology/subtexture/> ;
+    owl:imports <https://repolex.ai/ontology/subtexture> ;
     owl:versionInfo "0.0.1" .
