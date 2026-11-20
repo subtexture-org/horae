@@ -154,14 +154,30 @@ pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: 
     Ok(found.into_iter().next())
 }
 
-fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>) -> Result<String, Failure> {
-    deliver_bytes(cfg, http, soul, png, "image/png")
+fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
+    deliver_bytes(cfg, http, soul, png, "image/png", token)
 }
 
-/// Hand pand one finished file; its receipt id, in short form.
-pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str) -> Result<String, Failure> {
+/// Hand pand one finished file; its receipt id, in short form, and whether
+/// the caller's token was refused (expired) so it went without one.
+/// With the caller's token, pand records the caller as the writer; a token
+/// pand refuses (401) is dropped and the file sent again without it, so a
+/// picture never waits on a token that cannot come back.
+pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
     let url = format!("{}/pan/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
-    let resp = http.post(url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes).send().map_err(classify)?;
+    let send = |token: Option<&str>| {
+        let mut req = http.post(&url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes.clone());
+        if let Some(t) = token { req = req.bearer_auth(t); }
+        req.send().map_err(classify)
+    };
+    let mut resp = send(token)?;
+    let mut refused = None;
+    if token.is_some() && resp.status().as_u16() == 401 {
+        let why: String = resp.text().unwrap_or_default().chars().take(300).collect();
+        eprintln!("horaed: pand refused the caller's token ({why}); sending without it");
+        refused = Some(why);
+        resp = send(None)?;
+    }
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
     let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
     if json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
@@ -169,18 +185,18 @@ pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul
     }
     let short = id.trim_start_matches('<').trim_end_matches('>');
     let class = if kind.starts_with("video/") { "Video" } else { "Image" };
-    Ok(if short.contains('/') { short.to_string() } else { format!("pan/{class}/{short}") })
+    Ok((if short.contains('/') { short.to_string() } else { format!("pan/{class}/{short}") }, refused))
 }
 
 /// Deliver one picture: adopt what pand already holds, else stamp and send.
-fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled) -> Result<String, Failure> {
+fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
     if let Some(found) = find_in_pan(cfg, http, soul, &s.moment)? {
         eprintln!("horaed: {} Moment {} already in pand as {found}, sending nothing", item.id, s.moment);
-        return Ok(found);
+        return Ok((found, None));
     }
     let png = std::fs::read(&s.path).map_err(|e| Failure::Refused(format!("spool file {}: {e}", s.path)))?;
     let stamped = copia::stamp(&png, &copia::build(item, &s.moment, &s.spooled)).map_err(Failure::Refused)?;
-    deliver(cfg, http, soul, stamped)
+    deliver(cfg, http, soul, stamped, token)
 }
 
 /// What happens to an item after a failure at `step`.
@@ -252,10 +268,12 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                 if spool.is_empty() {
                     return (true, fail(cfg, soul, &item.id, Step::Deliver, Failure::Refused("nothing in payload.spool to deliver".into())));
                 }
+                let token = soul.token(&item.id);
                 let mut delivered = Vec::new();
+                let mut refused = None;
                 for s in &spool {
-                    match deliver_one(cfg, http, soul, &item, s) {
-                        Ok(id) => delivered.push(id),
+                    match deliver_one(cfg, http, soul, &item, s, token.as_deref()) {
+                        Ok((id, why)) => { delivered.push(id); refused = refused.or(why); }
                         Err(f) => return (true, fail(cfg, soul, &item.id, Step::Deliver, f)),
                     }
                 }
@@ -263,6 +281,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                     for d in &delivered {
                         if !i.related_to_id.contains(d) { i.related_to_id.push(d.clone()); }
                     }
+                    if let Some(why) = &refused { i.payload["tokenRefused"] = why.clone().into(); }
                     i.last_error = None;
                     i.moved(Status::Completed, None);
                     Ok(())

@@ -68,7 +68,7 @@ pub fn router(app: Shared) -> Router {
 
 /// Who the caller is, as tessera checked it; `None` when no token was sent.
 #[derive(Clone)]
-pub struct Seen(pub Option<tessera::Caller>);
+pub struct Seen(pub Option<tessera::Caller>, pub Option<String>);
 
 impl Seen {
     /// What an item records about who asked for it.
@@ -90,7 +90,10 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     match app.keyring.identify(authorization, now) {
         Ok(caller) => {
-            req.extensions_mut().insert(Seen(caller));
+            // The token itself, kept only when it checked out: horaed passes
+            // it on to pand with the delivery (goodlux, 2026-11-20).
+            let token = caller.as_ref().and(authorization).and_then(|a| a.strip_prefix("Bearer ")).map(|t| t.trim().to_string());
+            req.extensions_mut().insert(Seen(caller, token));
             next.run(req).await
         }
         Err(why) => (
@@ -165,7 +168,8 @@ async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::
     };
     let mut item = item;
     seen.stamp(&mut item.payload);
-    match tokio::task::spawn_blocking(move || soul.add(item)).await {
+    let token = seen.1.clone();
+    match tokio::task::spawn_blocking(move || soul.add_with_token(item, token.as_deref())).await {
         Ok(Ok(item)) => (StatusCode::CREATED, Json(item)).into_response(),
         Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),

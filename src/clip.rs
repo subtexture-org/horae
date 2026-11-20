@@ -302,19 +302,21 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                 let finished = item.payload.pointer("/spool/0/spooledDate").and_then(|v| v.as_str())
                     .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).unwrap_or(item.updated_date);
                 let target = format!("{}horae/QueueItem/{}", soul.base, item.id);
+                let token = soul.token(&item.id);
                 let result = match find_linked(cfg, http, soul, &[target]) {
                     Err(f) => Err(f),
-                    Ok(Some(found)) => { eprintln!("horaed: {} clip already in pand as {found}, sending nothing", item.id); Ok(found) }
+                    Ok(Some(found)) => { eprintln!("horaed: {} clip already in pand as {found}, sending nothing", item.id); Ok((found, None)) }
                     Ok(None) => match std::fs::read(&path) {
                         Err(e) => Err(Failure::Refused(format!("spool file {path}: {e}"))),
-                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4"),
+                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", token.as_deref()),
                     },
                 };
                 match result {
                     Err(f) => return (true, fail(cfg, soul, &item.id, Step::Deliver, f)),
-                    Ok(id) => {
+                    Ok((id, refused)) => {
                         let r = soul.update(&item.id, |i| {
                             if !i.related_to_id.contains(&id) { i.related_to_id.push(id.clone()); }
+                            if let Some(why) = &refused { i.payload["tokenRefused"] = why.clone().into(); }
                             i.last_error = None;
                             i.moved(Status::Completed, None);
                             Ok(())

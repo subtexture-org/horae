@@ -30,6 +30,10 @@ pub struct Soul {
     pub squad: Option<String>,
     pub files: PathBuf,
     pub spool: PathBuf,
+    /// The caller's token per item, `tokens/{id}`, kept apart from the item
+    /// so it is never in a file the API serves or in the graph. Deleted when
+    /// the item is finished (completed, failed or cancelled).
+    tokens: PathBuf,
     pub store: Store,
     pub graph: GraphName,
     /// What the files say, held in memory. The one lock around every change,
@@ -64,12 +68,14 @@ impl Soul {
         let dir = root.join(".horae");
         let files = dir.join("files");
         let spool = dir.join("spool");
+        let tokens = dir.join("tokens");
+        std::fs::create_dir_all(&tokens)?;
         std::fs::create_dir_all(&files)?;
         std::fs::create_dir_all(&spool)?;
         let store = Store::open(dir.join("oxigraph"))
             .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, org, name, root, base, username, squad, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
+        let soul = Soul { id, org, name, root, base, username, squad, files, spool, tokens, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
@@ -209,12 +215,31 @@ impl Soul {
         Ok(())
     }
 
-    /// File first, then graph, then memory.
+    /// File first, then graph, then memory. A finished item's token goes.
     fn save(&self, items: &mut BTreeMap<String, QueueItem>, item: QueueItem) -> Result<QueueItem> {
         self.write_file(&item)?;
         self.write_graph(&item)?;
+        if matches!(item.status, Status::Completed | Status::Failed | Status::Cancelled) {
+            let _ = std::fs::remove_file(self.tokens.join(&item.id));
+        }
         items.insert(item.id.clone(), item.clone());
         Ok(item)
+    }
+
+    /// Add an item and keep the caller's token beside it (owner-only file).
+    pub fn add_with_token(&self, item: QueueItem, token: Option<&str>) -> Result<QueueItem> {
+        if let Some(t) = token {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+                .open(self.tokens.join(&item.id))?;
+            std::io::Write::write_all(&mut f, t.as_bytes())?;
+        }
+        self.add(item)
+    }
+
+    /// The token the item's caller sent, while the item is not finished.
+    pub fn token(&self, id: &str) -> Option<String> {
+        std::fs::read_to_string(self.tokens.join(id)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
     }
 
     pub fn add(&self, item: QueueItem) -> Result<QueueItem> {

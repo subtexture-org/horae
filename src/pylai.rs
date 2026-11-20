@@ -199,7 +199,8 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
     let mut item = item;
     seen.stamp(&mut item.payload);
     let (origin, mode) = (b.origin.clone(), b.mode.clone());
-    match tokio::task::spawn_blocking(move || soul.add(item)).await {
+    let token = seen.1.clone();
+    match tokio::task::spawn_blocking(move || soul.add_with_token(item, token.as_deref())).await {
         Ok(Ok(item)) => {
             eprintln!("horaed: pylai enqueued {} (origin {origin} mode {mode} lane {} step {})",
                 item.id, item.priority, step.as_str());
