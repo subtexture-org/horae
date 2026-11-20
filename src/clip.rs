@@ -273,6 +273,21 @@ fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::Fixed
     out
 }
 
+/// Set the clip's prompt, verbatim, as pan:renderPrompt on its Pan record.
+fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
+    let Some(prompt) = text(p, "prompt") else { return Ok(()) };
+    let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(id)));
+    let send = |token: Option<&str>| {
+        let mut req = http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"renderPrompt": prompt}));
+        if let Some(t) = token { req = req.bearer_auth(t); }
+        req.send().map_err(classify)
+    };
+    let mut resp = send(token)?;
+    if token.is_some() && resp.status().as_u16() == 401 { resp = send(None)?; }
+    check(resp, "renderPrompt")?;
+    Ok(())
+}
+
 fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
     for soul in souls {
         match soul.claim(Process::Clip, Step::Render, name) {
@@ -319,6 +334,14 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                         Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", token.as_deref()),
                     },
                 };
+                // pand reads no request record from an MP4 and refuses
+                // pan:renderPrompt in a producer's XMP, so the prompt is set on
+                // the delivered record. A failure bounces; the next pass finds
+                // the clip already in pand and sets it again.
+                let result = result.and_then(|(id, refused)| {
+                    set_prompt(cfg, http, &id, &item.payload, token.as_deref())?;
+                    Ok((id, refused))
+                });
                 match result {
                     Err(f) => return (true, fail(cfg, soul, &item.id, Step::Deliver, f)),
                     Ok((id, refused)) => {
