@@ -38,7 +38,16 @@ async fn run() -> anyhow::Result<()> {
 
     horae2::worker::spawn(cfg.clone(), souls.clone());
 
-    let app = Arc::new(horae2::http::App { souls, index, started: horae2::item::now() });
+    let keyring = match cfg.identity.as_str() {
+        "off" => tessera::Keyring::Off,
+        "subtexture" => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            tessera::Keyring::subtexture_in_home(&home)
+        }
+        other => anyhow::bail!("identity = {other:?}: expected \"subtexture\" or \"off\""),
+    };
+    eprintln!("horaed: identity {}", keyring.provider_name());
+    let app = Arc::new(horae2::http::App { souls, index, keyring, started: horae2::item::now() });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await?;
     eprintln!("horaed: listening on http://127.0.0.1:{} (deliver to pand: {})", cfg.port, if cfg.deliver { "on" } else { "off" });
     axum::serve(listener, horae2::http::router(app))

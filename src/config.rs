@@ -18,6 +18,9 @@ pub struct Config {
     pub max_attempts: u32,
     /// How many renders run at once.
     pub image_workers: usize,
+    /// Who is calling: `subtexture` checks tokens with tessera against
+    /// `~/.lex/identity/jwks.json`; `off` checks nothing.
+    pub identity: String,
     /// Soul repos whose queues horaed keeps, by folder.
     pub souls: Vec<PathBuf>,
 }
@@ -31,6 +34,7 @@ impl Default for Config {
             deliver: false,
             max_attempts: 3,
             image_workers: 1,
+            identity: "subtexture".into(),
             souls: Vec::new(),
         }
     }

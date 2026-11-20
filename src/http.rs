@@ -1,6 +1,7 @@
 //! horaed's routes. The store is in every path; there is no default store.
 //!
 //!   GET  /health
+//!   GET  /whoami                            who horaed takes the caller to be
 //!   GET  /stores
 //!   POST /stores/{id}/queue                 add an item
 //!   GET  /stores/{id}/queue[?since=RFC3339] list items (changed since, oldest first)
@@ -27,6 +28,7 @@ use std::sync::Arc;
 pub struct App {
     pub souls: Vec<Arc<Soul>>,
     pub index: calamus::Index,
+    pub keyring: tessera::Keyring,
     pub started: DateTime<FixedOffset>,
 }
 
@@ -47,6 +49,7 @@ fn soul(app: &App, id: &str) -> Result<Arc<Soul>, Response> {
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/whoami", get(whoami))
         .route("/stores", get(stores))
         .route("/stores/{id}/queue", post(add).get(list))
         .route("/stores/{id}/queue/{item}", get(one))
@@ -55,7 +58,52 @@ pub fn router(app: Shared) -> Router {
         // The Python Horae's door, so its callers move by a port alone.
         .route("/pylai/health", get(crate::pylai::health))
         .route("/pylai/enqueue", post(crate::pylai::enqueue))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), identify))
         .with_state(app)
+}
+
+/// Who the caller is, as tessera checked it; `None` when no token was sent.
+#[derive(Clone)]
+pub struct Seen(pub Option<tessera::Caller>);
+
+impl Seen {
+    /// What an item records about who asked for it.
+    pub fn stamp(&self, payload: &mut serde_json::Value) {
+        if let (Some(c), Some(obj)) = (&self.0, payload.as_object_mut()) {
+            obj.insert("requestedBy".into(), c.subject.clone().into());
+            if let Some(a) = &c.actor { obj.insert("requestedThrough".into(), a.clone().into()); }
+        }
+    }
+}
+
+/// Every request passes here once, before its handler: pand's three rules.
+/// No token: the request goes ahead, caller unknown. A token that checks
+/// out: the caller is known. A token that fails: 401, because a broken token
+/// is a fault someone needs to see. Nobody is refused for who they are yet;
+/// when that is decided, the check goes here.
+async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let authorization = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    match app.keyring.identify(authorization, now) {
+        Ok(caller) => {
+            req.extensions_mut().insert(Seen(caller));
+            next.run(req).await
+        }
+        Err(why) => (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, tessera::www_authenticate_invalid_token(&why.0))],
+            Json(serde_json::json!({ "error": format!(
+                "the token in the Authorization header was not accepted: {}. Send a current token, or no Authorization header at all.", why.0) })),
+        ).into_response(),
+    }
+}
+
+async fn whoami(State(app): State<Shared>, axum::Extension(seen): axum::Extension<Seen>) -> Response {
+    Json(serde_json::json!({
+        "identity": app.keyring.provider_name(),
+        "caller": seen.0.as_ref().map(|c| c.subject.clone()),
+        "actor": seen.0.as_ref().and_then(|c| c.actor.clone()),
+    })).into_response()
 }
 
 async fn health(State(app): State<Shared>) -> Response {
@@ -92,7 +140,7 @@ struct NewItem {
     payload: serde_json::Value,
 }
 
-async fn add(State(app): State<Shared>, Path(id): Path<String>, Json(new): Json<NewItem>) -> Response {
+async fn add(State(app): State<Shared>, Path(id): Path<String>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     if !new.payload.is_null() && !new.payload.is_object() {
         return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
@@ -110,6 +158,8 @@ async fn add(State(app): State<Shared>, Path(id): Path<String>, Json(new): Json<
         claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
         payload: if new.payload.is_null() { serde_json::json!({}) } else { new.payload },
     };
+    let mut item = item;
+    seen.stamp(&mut item.payload);
     match tokio::task::spawn_blocking(move || soul.add(item)).await {
         Ok(Ok(item)) => (StatusCode::CREATED, Json(item)).into_response(),
         Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),

@@ -19,6 +19,9 @@ name = "horae"
 path = "src/bin/horae.rs"
 
 [dependencies]
+# tessera: the identity check every Subtexture daemon shares (tr1pl3x), at the
+# same rev pand and Syrinx use.
+tessera = { git = "https://github.com/repolex-ai/tessera", rev = "7839d0e" }
 # oxigraph: one store per soul at .horae/_ignore/oxigraph (same line as pan, so
 # cargo shares one spargebra with calamus).
 oxigraph = { version = "0.5.6", features = ["rdf-12"] }

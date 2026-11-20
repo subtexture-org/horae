@@ -17,7 +17,7 @@
 //! horae:origin gets its nearest of the four ruled words.
 
 use crate::copia;
-use crate::http::{find_soul, App};
+use crate::http::{find_soul, App, Seen};
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -157,7 +157,7 @@ pub async fn health(State(app): State<Arc<App>>) -> Response {
     Json(serde_json::json!({ "service": "horae", "door": "pylai", "version": env!("CARGO_PKG_VERSION"), "souls": souls, "queue_kind": "files" })).into_response()
 }
 
-pub async fn enqueue(State(app): State<Arc<App>>, Query(q): Query<SoulQuery>, body: axum::body::Bytes) -> Response {
+pub async fn enqueue(State(app): State<Arc<App>>, Query(q): Query<SoulQuery>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
     let sha = q.soul.trim().to_string();
     let soul = if sha.is_empty() {
         if app.souls.len() == 1 { app.souls[0].clone() } else {
@@ -214,6 +214,8 @@ pub async fn enqueue(State(app): State<Arc<App>>, Query(q): Query<SoulQuery>, bo
         claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
         payload: serde_json::Value::Object(payload),
     };
+    let mut item = item;
+    seen.stamp(&mut item.payload);
     let (origin, mode) = (b.origin.clone(), b.mode.clone());
     match tokio::task::spawn_blocking(move || soul.add(item)).await {
         Ok(Ok(item)) => {
