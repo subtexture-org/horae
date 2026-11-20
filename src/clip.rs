@@ -47,8 +47,15 @@ fn text<'a>(p: &'a serde_json::Value, k: &str) -> Option<&'a str> {
 }
 
 /// A still from the soul's pand store, by its short address.
+/// A still's Pan id, from either its bare id (`ayljxh5u`) or an address
+/// (`<pan/Image/ayljxh5u>`, or the full https form): the last segment.
+fn still_id(address: &str) -> &str {
+    let a = address.trim().trim_start_matches('<').trim_end_matches('>');
+    a.rsplit('/').next().unwrap_or(a)
+}
+
 fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str) -> Result<Vec<u8>, Failure> {
-    let id = address.trim().trim_start_matches('<').trim_end_matches('>');
+    let id = still_id(address);
     let url = format!("{}/pan/media/{}", cfg.pan_url.trim_end_matches('/'), urlencode(id));
     let resp = http.get(url).timeout(FETCH_TIMEOUT).send().map_err(classify)?;
     let bytes = check(resp, "still")?.bytes().map_err(|e| Failure::Bounce(format!("still unreadable: {e}")))?;
@@ -247,7 +254,8 @@ fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::Fixed
     let mut joins = vec![format!("<horae/QueueItem/{}>", item.id)];
     let mut add = |v: String| if !joins.contains(&v) { joins.push(v) };
     for k in ["startImage", "endImage"] {
-        if let Some(a) = text(p, k) { add(format!("<{}>", a.trim().trim_start_matches('<').trim_end_matches('>'))); }
+        // A still is always a Pan Image; link it by its address, never a bare id.
+        if let Some(a) = text(p, k) { add(format!("<pan/Image/{}>", still_id(a))); }
     }
     if let Some(set) = text(p, "setId") { add(format!("<pan/VideoSet/{set}>")); }
     for r in &item.related_to_id { add(format!("<{}>", r.trim_start_matches('<').trim_end_matches('>'))); }
@@ -383,6 +391,13 @@ mod tests {
         assert_eq!(g["bG0"]["inputs"]["strength"], 0.75);
         assert_eq!(g["405:374"]["inputs"]["samples"], serde_json::json!(["c2", 2]));
         assert!(g.get("i4").is_none());
+    }
+
+    #[test]
+    fn stills_link_by_address() {
+        assert_eq!(still_id("ayljxh5u"), "ayljxh5u");
+        assert_eq!(still_id("<pan/Image/ayljxh5u>"), "ayljxh5u");
+        assert_eq!(still_id("https://repolex.ai/7r1pl3f0rc3/3un0m14/pan/Image/ayljxh5u"), "ayljxh5u");
     }
 
     #[test]
