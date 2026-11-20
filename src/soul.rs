@@ -6,11 +6,11 @@
 //! statements in the graph in one transaction. At start the graph is rebuilt
 //! from the files, so the graph can always be thrown away.
 
-use crate::item::{now, Process, QueueItem, Status, Step, HORAE};
+use crate::item::{first_step, now, valid_id, Process, QueueItem, Status, Step, HORAE};
 use anyhow::{anyhow, Context, Result};
 use oxigraph::model::{GraphName, Literal, NamedNode, NamedOrBlankNodeRef, Quad};
 use oxigraph::store::Store;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -29,6 +29,8 @@ pub struct Soul {
     /// What the files say, held in memory. The one lock around every change,
     /// so a claim can never be taken twice.
     items: Mutex<BTreeMap<String, QueueItem>>,
+    /// Dropped files already named in the log as unreadable: named once.
+    warned: Mutex<HashSet<String>>,
 }
 
 fn repo_value(root: &Path, key: &str) -> Option<String> {
@@ -59,7 +61,7 @@ impl Soul {
         let store = Store::open(dir.join("oxigraph"))
             .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, root, base, username, files, spool, store, graph, items: Mutex::new(BTreeMap::new()) };
+        let soul = Soul { id, root, base, username, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
@@ -100,6 +102,62 @@ impl Soul {
         eprintln!("horaed: {} — {count} item(s) from files, {released} claim(s) released, base {}",
             self.root.display(), self.base);
         Ok(())
+    }
+
+    /// Take request files a caller dropped into `files/` itself (the file
+    /// drop: subtexture docs/horae/2026_11_20_HORAE_QUEUE_FILE_DROP_SPEC.md).
+    /// Only ids not held yet; a file that is not a readable request is left
+    /// untouched and named once. Returns how many were taken.
+    pub fn pickup(&self) -> Result<usize> {
+        let held: HashSet<String> = self.lock().keys().cloned().collect();
+        let mut taken = 0;
+        for entry in std::fs::read_dir(&self.files)? {
+            let path = entry?.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
+            if stem.starts_with('.') || path.extension().and_then(|e| e.to_str()) != Some("json") || held.contains(&stem) {
+                continue;
+            }
+            match self.read_dropped(&path, &stem) {
+                Ok(item) => {
+                    let mut items = self.lock();
+                    if items.contains_key(&item.id) { continue; }
+                    let id = item.id.clone();
+                    self.save(&mut items, item)?;
+                    taken += 1;
+                    eprintln!("horaed: {id} taken from a dropped file");
+                }
+                Err(why) => {
+                    if self.warned.lock().unwrap_or_else(|p| p.into_inner()).insert(stem.clone()) {
+                        eprintln!("horaed: {} left alone, not a readable request: {why}", path.display());
+                    }
+                }
+            }
+        }
+        Ok(taken)
+    }
+
+    /// A dropped file as a full item: the caller's fields, Horae's filled in.
+    fn read_dropped(&self, path: &Path, stem: &str) -> std::result::Result<QueueItem, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+        let obj = v.as_object_mut().ok_or("not a JSON object")?;
+        if obj.get("id").and_then(|i| i.as_str()) != Some(stem) || !valid_id(stem) {
+            return Err(format!("id must be the file name ({stem}), a-z and 0-9 only"));
+        }
+        let created = obj.get("createdDate").cloned().ok_or("no createdDate")?;
+        obj.entry("updatedDate").or_insert(created);
+        obj.entry("priority").or_insert(1.into());
+        obj.entry("status").or_insert("queued".into());
+        let mut item: QueueItem = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        if item.status == Status::Running {
+            let step = item.step;
+            item.moved(Status::Queued, step);
+        }
+        if item.step.is_none() && item.status == Status::Queued {
+            item.step = first_step(item.process, &item.payload)?;
+        }
+        if item.payload.is_null() { item.payload = serde_json::json!({}); }
+        Ok(item)
     }
 
     /// The one statement-set the unnamed graph holds: what this store's graph is.

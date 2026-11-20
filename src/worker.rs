@@ -267,6 +267,16 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
 }
 
 pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
+    // The file drop: requests written straight into a soul's files/.
+    let watched = souls.clone();
+    std::thread::spawn(move || loop {
+        for soul in &watched {
+            if let Err(e) = soul.pickup() {
+                eprintln!("horaed: file drop scan failed in {}: {e}", soul.root.display());
+            }
+        }
+        std::thread::sleep(IDLE);
+    });
     for n in 0..cfg.image_workers.max(1) {
         let cfg = cfg.clone();
         let souls = souls.clone();

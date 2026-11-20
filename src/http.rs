@@ -9,7 +9,7 @@
 //!   GET|POST /stores/{id}/sparql            read-only SPARQL, rewritten by calamus
 //!   GET  /pylai/health, POST /pylai/enqueue  the Python Horae's door (src/pylai.rs)
 
-use crate::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
+use crate::item::{new_id, now, Origin, Process, QueueItem, Status};
 use crate::soul::Soul;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -97,13 +97,9 @@ async fn add(State(app): State<Shared>, Path(id): Path<String>, Json(new): Json<
     if !new.payload.is_null() && !new.payload.is_object() {
         return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
     }
-    let has = |k: &str| new.payload.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty());
-    let step = match new.process {
-        Process::Image if has("prompt") => Some(Step::Render),
-        Process::Image if has("conversation") => Some(Step::Compose),
-        Process::Image => return error(StatusCode::BAD_REQUEST, "an image item needs payload.prompt or payload.conversation"),
-        // Clips and dreams are kept and shown; no worker takes them yet.
-        Process::Clip | Process::Dream => None,
+    let step = match crate::item::first_step(new.process, &new.payload) {
+        Ok(s) => s,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
     let at = now();
     let item = QueueItem {

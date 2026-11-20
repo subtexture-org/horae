@@ -144,3 +144,21 @@ impl QueueItem {
         self.updated_date = now();
     }
 }
+
+/// Where a new item starts: an image with a prompt at render, an image with
+/// a conversation at compose; clips and dreams with no step yet. The one rule
+/// for every way in (HTTP, the old door's add, a dropped file).
+pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Option<Step>, String> {
+    let has = |k: &str| payload.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty());
+    match process {
+        Process::Image if has("prompt") => Ok(Some(Step::Render)),
+        Process::Image if has("conversation") => Ok(Some(Step::Compose)),
+        Process::Image => Err("an image item needs payload.prompt or payload.conversation".into()),
+        Process::Clip | Process::Dream => Ok(None),
+    }
+}
+
+/// An id is 1 to 64 of a-z, 0-9: it is a file name, so nothing else.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
