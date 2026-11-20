@@ -128,7 +128,7 @@ fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, mome
          <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?moment {{ <{old}> <{scoped}> }} \
          GRAPH ?g {{ ?media ?link ?moment }} }} LIMIT 2",
         p = copia::PAN_NS, old = copia::moment_iri(moment), scoped = format!("{}copia/Moment/{moment}", soul.base));
-    let resp = http.get(format!("{}/stores/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store()))
+    let resp = http.get(format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store()))
         .query(&[("query", query)]).header("Accept", "application/sparql-results+json")
         .timeout(DELIVER_TIMEOUT).send().map_err(classify)?;
     let status = resp.status();
@@ -147,7 +147,7 @@ fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, mome
 }
 
 fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>) -> Result<String, Failure> {
-    let url = format!("{}/stores/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
+    let url = format!("{}/pan/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
     let resp = http.post(url).timeout(DELIVER_TIMEOUT).header("Content-Type", "image/png").body(png).send().map_err(classify)?;
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
     let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;

@@ -22,6 +22,7 @@ pub struct Soul {
     /// the repo has a squad and username.
     pub base: String,
     pub username: Option<String>,
+    pub squad: Option<String>,
     pub files: PathBuf,
     pub spool: PathBuf,
     pub store: Store,
@@ -61,16 +62,18 @@ impl Soul {
         let store = Store::open(dir.join("oxigraph"))
             .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, root, base, username, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
+        let soul = Soul { id, root, base, username, squad, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
 
-    /// This soul's pand store, by name. goodlux, 2026-11-20: a store is named
-    /// by its soul's username in every URL, never the hash (the hash answers
-    /// 404). The genesis sha only for a soul with no username.
-    pub fn pan_store(&self) -> &str {
-        self.username.as_deref().unwrap_or(&self.id)
+    /// This soul's pand store as `{org}/{store}`: its squad and username.
+    /// goodlux, 2026-11-20, the shape for the whole stack:
+    /// `/{daemon}/{org}/{store}/...`, so pand's is `/pan/7r1pl3f0rc3/s3lk13/`.
+    /// A soul with no squad is `default/{username or genesis sha}`.
+    pub fn pan_store(&self) -> String {
+        let store = self.username.as_deref().unwrap_or(&self.id);
+        format!("{}/{store}", self.squad.as_deref().unwrap_or("default"))
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
