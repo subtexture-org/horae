@@ -21,8 +21,10 @@ pub struct Config {
     /// Who is calling: `subtexture` checks tokens with tessera against
     /// `~/.lex/identity/jwks.json`; `off` checks nothing.
     pub identity: String,
-    /// Soul repos whose queues horaed keeps, by folder.
-    pub souls: Vec<PathBuf>,
+    /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
+    /// horaed learns which souls it serves; horaed keeps no list of its own
+    /// (goodlux, 2026-11-20).
+    pub syrinx_url: String,
 }
 
 impl Default for Config {
@@ -35,7 +37,7 @@ impl Default for Config {
             max_attempts: 3,
             image_workers: 1,
             identity: "subtexture".into(),
-            souls: Vec::new(),
+            syrinx_url: "http://127.0.0.1:7405".into(),
         }
     }
 }
