@@ -20,22 +20,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(300);
-const DELIVER_TIMEOUT: Duration = Duration::from_secs(60);
-const IDLE: Duration = Duration::from_secs(2);
-const BACKOFF: Duration = Duration::from_secs(2);
+pub(crate) const DELIVER_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const IDLE: Duration = Duration::from_secs(2);
+pub(crate) const BACKOFF: Duration = Duration::from_secs(2);
 
-enum Failure {
+#[derive(Debug)]
+pub(crate) enum Failure {
     /// Not the item's fault: back in line, no attempt used.
     Bounce(String),
     /// The item's fault: an attempt used.
     Refused(String),
 }
 
-fn classify(e: reqwest::Error) -> Failure {
+pub(crate) fn classify(e: reqwest::Error) -> Failure {
     Failure::Bounce(format!("unreachable: {e}"))
 }
 
-fn check(resp: reqwest::blocking::Response, what: &str) -> Result<reqwest::blocking::Response, Failure> {
+pub(crate) fn check(resp: reqwest::blocking::Response, what: &str) -> Result<reqwest::blocking::Response, Failure> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
@@ -123,11 +124,18 @@ fn bracket(iri: &str) -> String {
 /// (`{base}copia/Moment/{id}`). Asking for only one would find nothing on
 /// the other side of the migration, and the picture would be sent twice.
 fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str) -> Result<Option<String>, Failure> {
+    find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)])
+}
+
+/// The pand id of media already linked (by any spelling of relatedToId) to
+/// one of `targets`, if any. A lookup that fails is a bounce.
+pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String]) -> Result<Option<String>, Failure> {
+    let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(
         "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
-         <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?moment {{ <{old}> <{scoped}> }} \
-         GRAPH ?g {{ ?media ?link ?moment }} }} LIMIT 2",
-        p = copia::PAN_NS, old = copia::moment_iri(moment), scoped = format!("{}copia/Moment/{moment}", soul.base));
+         <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?target {{ {v} }} \
+         GRAPH ?g {{ ?media ?link ?target }} }} LIMIT 2",
+        p = copia::PAN_NS, v = values.join(" "));
     let resp = http.get(format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store()))
         .query(&[("query", query)]).header("Accept", "application/sparql-results+json")
         .timeout(DELIVER_TIMEOUT).send().map_err(classify)?;
@@ -141,21 +149,27 @@ fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, mome
         .ok_or_else(|| Failure::Bounce(format!("pand lookup had no results: {json}")))?;
     let found: Vec<String> = rows.iter().filter_map(|r| r.pointer("/media/value")?.as_str().map(bracket)).collect();
     if found.len() > 1 {
-        eprintln!("horaed: pand already holds {} pictures for Moment {moment}; adopting {}", found.len(), found[0]);
+        eprintln!("horaed: pand already holds {} items linked to {}; adopting {}", found.len(), targets[0], found[0]);
     }
     Ok(found.into_iter().next())
 }
 
 fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>) -> Result<String, Failure> {
+    deliver_bytes(cfg, http, soul, png, "image/png")
+}
+
+/// Hand pand one finished file; its receipt id, in short form.
+pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str) -> Result<String, Failure> {
     let url = format!("{}/pan/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
-    let resp = http.post(url).timeout(DELIVER_TIMEOUT).header("Content-Type", "image/png").body(png).send().map_err(classify)?;
+    let resp = http.post(url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes).send().map_err(classify)?;
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
     let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
     if json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
         eprintln!("horaed: pand stored {id} but read nothing from its XMP: the copia block did not land");
     }
     let short = id.trim_start_matches('<').trim_end_matches('>');
-    Ok(if short.contains('/') { short.to_string() } else { format!("pan/Image/{short}") })
+    let class = if kind.starts_with("video/") { "Video" } else { "Image" };
+    Ok(if short.contains('/') { short.to_string() } else { format!("pan/{class}/{short}") })
 }
 
 /// Deliver one picture: adopt what pand already holds, else stamp and send.
@@ -170,7 +184,7 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
 }
 
 /// What happens to an item after a failure at `step`.
-fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Failure) -> bool {
+pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Failure) -> bool {
     let (bounce, msg) = match failure { Failure::Bounce(m) => (true, m), Failure::Refused(m) => (false, m) };
     let max = cfg.max_attempts;
     let result = soul.update(id, |item| {
@@ -267,6 +281,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
 }
 
 pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
+    crate::clip::spawn(cfg.clone(), souls.clone());
     // The file drop: requests written straight into a soul's files/.
     let watched = souls.clone();
     std::thread::spawn(move || loop {

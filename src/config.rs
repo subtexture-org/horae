@@ -18,6 +18,12 @@ pub struct Config {
     pub max_attempts: u32,
     /// How many renders run at once.
     pub image_workers: usize,
+    /// How many clips render at once (their own threads: clips and pictures
+    /// never wait on each other).
+    pub clip_workers: usize,
+    /// Seconds a clip may take on the renderer before it is interrupted and
+    /// counts one failed attempt.
+    pub clip_timeout_secs: u64,
     /// Who is calling: `subtexture` checks tokens with tessera against
     /// `~/.lex/identity/jwks.json`; `off` checks nothing.
     pub identity: String,
@@ -36,6 +42,8 @@ impl Default for Config {
             deliver: false,
             max_attempts: 3,
             image_workers: 1,
+            clip_workers: 1,
+            clip_timeout_secs: 600,
             identity: "subtexture".into(),
             syrinx_url: "http://127.0.0.1:7405".into(),
         }

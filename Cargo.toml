@@ -36,7 +36,7 @@ rand = "0.8"
 base64 = "0.22"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 # calamus: m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
 # so Horae speaks the same query language as pand and syrinx. Faults go to
 # m4xx; never copy its code out. Order per query: parse (store base)
