@@ -7,6 +7,7 @@
 //!   GET  /stores/{id}/queue/{item}
 //!   POST /stores/{id}/queue/{item}/cancel   only while queued
 //!   GET|POST /stores/{id}/sparql            read-only SPARQL, rewritten by calamus
+//!   GET  /pylai/health, POST /pylai/enqueue  the Python Horae's door (src/pylai.rs)
 
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
 use crate::soul::Soul;
@@ -35,9 +36,12 @@ fn error(code: StatusCode, msg: impl ToString) -> Response {
     (code, Json(serde_json::json!({ "error": msg.to_string() }))).into_response()
 }
 
-fn soul(app: &App, id: &str) -> Result<Arc<Soul>, Response> {
+pub fn find_soul(app: &App, id: &str) -> Option<Arc<Soul>> {
     app.souls.iter().find(|s| s.id == id || s.username.as_deref() == Some(id)).cloned()
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no store {id}")))
+}
+
+fn soul(app: &App, id: &str) -> Result<Arc<Soul>, Response> {
+    find_soul(app, id).ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no store {id}")))
 }
 
 pub fn router(app: Shared) -> Router {
@@ -48,6 +52,9 @@ pub fn router(app: Shared) -> Router {
         .route("/stores/{id}/queue/{item}", get(one))
         .route("/stores/{id}/queue/{item}/cancel", post(cancel))
         .route("/stores/{id}/sparql", get(sparql_get).post(sparql_post))
+        // The Python Horae's door, so its callers move by a port alone.
+        .route("/pylai/health", get(crate::pylai::health))
+        .route("/pylai/enqueue", post(crate::pylai::enqueue))
         .with_state(app)
 }
 

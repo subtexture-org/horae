@@ -48,10 +48,19 @@ fn check(resp: reqwest::blocking::Response, what: &str) -> Result<reqwest::block
 fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value) -> Result<Vec<Vec<u8>>, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
-    let count = payload.get("imageCount").and_then(|n| n.as_u64()).unwrap_or(1).clamp(1, 4) as usize;
     let mut body = payload.get("settings").cloned().filter(|s| s.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    // sdapi's two multipliers multiply: batch_size images per pass, n_iter passes.
+    let positive = |k: &str| body.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0).unwrap_or(1);
+    let from_settings = positive("batch_size") * positive("n_iter");
+    let count = match payload.get("imageCount").and_then(|n| n.as_u64()) {
+        Some(n) => n.clamp(1, 4),
+        None => from_settings,
+    } as usize;
+    if count > 4 {
+        return Err(Failure::Refused(format!("asks for {count} images; at most 4")));
+    }
     body["prompt"] = prompt.into();
-    if count > 1 {
+    if count > 1 && from_settings == 1 {
         body["batch_size"] = count.into();
     }
     let resp = http.post(format!("{}/render", cfg.render_url.trim_end_matches('/')))
@@ -107,11 +116,18 @@ fn bracket(iri: &str) -> String {
 
 /// The pand id of a picture already stored for this Moment, if any. A lookup
 /// that fails is a bounce: not knowing is a reason to wait, never to send.
+///
+/// The Moment is asked for under both of its addresses: the old one
+/// (`https://repolex.ai/copia/Moment/{id}`) and the store-scoped one pand
+/// gives the same `<copia/Moment/{id}>` once its store has a root
+/// (`{base}copia/Moment/{id}`). Asking for only one would find nothing on
+/// the other side of the migration, and the picture would be sent twice.
 fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str) -> Result<Option<String>, Failure> {
     let query = format!(
         "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
-         <https://repolex.ai/ontology/subtexture/relatedToId> }} GRAPH ?g {{ ?media ?link <{m}> }} }} LIMIT 2",
-        p = copia::PAN_NS, m = copia::moment_iri(moment));
+         <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?moment {{ <{old}> <{scoped}> }} \
+         GRAPH ?g {{ ?media ?link ?moment }} }} LIMIT 2",
+        p = copia::PAN_NS, old = copia::moment_iri(moment), scoped = format!("{}copia/Moment/{moment}", soul.base));
     let resp = http.get(format!("{}/stores/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.id))
         .query(&[("query", query)]).header("Accept", "application/sparql-results+json")
         .timeout(DELIVER_TIMEOUT).send().map_err(classify)?;

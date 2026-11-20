@@ -7,6 +7,7 @@ pub mod config;
 pub mod copia;
 pub mod http;
 pub mod item;
+pub mod pylai;
 pub mod soul;
 pub mod worker;
 
