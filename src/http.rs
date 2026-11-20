@@ -1,14 +1,15 @@
-//! horaed's routes. The store is in every path; there is no default store.
+//! horaed's routes, in the Subtexture Standard's shape `/{app}/{org}/{store}/...`
+//! (org = the soul's squad, store = its username). No hash id is shown or taken.
 //!
-//!   GET  /health
-//!   GET  /whoami                            who horaed takes the caller to be
-//!   GET  /stores
-//!   POST /stores/{id}/queue                 add an item
-//!   GET  /stores/{id}/queue[?since=RFC3339] list items (changed since, oldest first)
-//!   GET  /stores/{id}/queue/{item}
-//!   POST /stores/{id}/queue/{item}/cancel   only while queued
-//!   GET|POST /stores/{id}/sparql            read-only SPARQL, rewritten by calamus
-//!   GET  /pylai/health, POST /pylai/enqueue  the Python Horae's door (src/pylai.rs)
+//!   GET  /horae/health
+//!   GET  /horae/whoami                              who horaed takes the caller to be
+//!   GET  /horae/stores                              org, store, base, folder, as_of
+//!   POST /horae/{org}/{store}/queue                 add an item
+//!   GET  /horae/{org}/{store}/queue[?since=RFC3339] list items (changed since, oldest first)
+//!   GET  /horae/{org}/{store}/queue/{item}
+//!   POST /horae/{org}/{store}/queue/{item}/cancel   only while queued
+//!   GET|POST /horae/{org}/{store}/sparql            read-only SPARQL, rewritten by calamus
+//!   POST /horae/{org}/{store}/enqueue               the Python Horae's request body (src/pylai.rs)
 
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status};
 use crate::soul::Soul;
@@ -38,26 +39,29 @@ fn error(code: StatusCode, msg: impl ToString) -> Response {
     (code, Json(serde_json::json!({ "error": msg.to_string() }))).into_response()
 }
 
-pub fn find_soul(app: &App, id: &str) -> Option<Arc<Soul>> {
-    app.souls.iter().find(|s| s.id == id || s.username.as_deref() == Some(id)).cloned()
+/// A store by its two names, and only by them (Standard, section 1).
+pub fn find_soul(app: &App, org: &str, store: &str) -> Option<Arc<Soul>> {
+    app.souls.iter().find(|s| s.org == org && s.name == store).cloned()
 }
 
-fn soul(app: &App, id: &str) -> Result<Arc<Soul>, Response> {
-    find_soul(app, id).ok_or_else(|| error(StatusCode::NOT_FOUND, format!("no store {id}")))
+fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Response> {
+    find_soul(app, org, store).ok_or_else(|| {
+        let known: Vec<String> = app.souls.iter().map(|s| s.pan_store()).collect();
+        error(StatusCode::NOT_FOUND, format!("no store {org}/{store}; stores here: {}", known.join(", ")))
+    })
 }
 
 pub fn router(app: Shared) -> Router {
     Router::new()
-        .route("/health", get(health))
-        .route("/whoami", get(whoami))
-        .route("/stores", get(stores))
-        .route("/stores/{id}/queue", post(add).get(list))
-        .route("/stores/{id}/queue/{item}", get(one))
-        .route("/stores/{id}/queue/{item}/cancel", post(cancel))
-        .route("/stores/{id}/sparql", get(sparql_get).post(sparql_post))
-        // The Python Horae's door, so its callers move by a port alone.
-        .route("/pylai/health", get(crate::pylai::health))
-        .route("/pylai/enqueue", post(crate::pylai::enqueue))
+        .route("/horae/health", get(health))
+        .route("/horae/whoami", get(whoami))
+        .route("/horae/stores", get(stores))
+        .route("/horae/{org}/{store}/queue", post(add).get(list))
+        .route("/horae/{org}/{store}/queue/{item}", get(one))
+        .route("/horae/{org}/{store}/queue/{item}/cancel", post(cancel))
+        .route("/horae/{org}/{store}/sparql", get(sparql_get).post(sparql_post))
+        // The Python Horae's request body, so its callers change only the URL.
+        .route("/horae/{org}/{store}/enqueue", post(crate::pylai::enqueue))
         .layer(axum::middleware::from_fn_with_state(app.clone(), identify))
         .with_state(app)
 }
@@ -108,7 +112,7 @@ async fn whoami(State(app): State<Shared>, axum::Extension(seen): axum::Extensio
 
 async fn health(State(app): State<Shared>) -> Response {
     let stores: Vec<_> = app.souls.iter().map(|s| serde_json::json!({
-        "id": s.id, "username": s.username, "counts": s.counts(),
+        "org": s.org, "store": s.name, "counts": s.counts(),
     })).collect();
     Json(serde_json::json!({
         "service": "horaed", "version": env!("CARGO_PKG_VERSION"),
@@ -118,7 +122,8 @@ async fn health(State(app): State<Shared>) -> Response {
 
 async fn stores(State(app): State<Shared>) -> Response {
     Json(app.souls.iter().map(|s| serde_json::json!({
-        "id": s.id, "username": s.username, "root": s.root, "base": s.base,
+        "org": s.org, "store": s.name, "base": s.base, "folder": s.root,
+        "as_of": { "loaded": app.started.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
     })).collect::<Vec<_>>()).into_response()
 }
 
@@ -140,7 +145,7 @@ struct NewItem {
     payload: serde_json::Value,
 }
 
-async fn add(State(app): State<Shared>, Path(id): Path<String>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
+async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     if !new.payload.is_null() && !new.payload.is_object() {
         return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
@@ -170,7 +175,7 @@ async fn add(State(app): State<Shared>, Path(id): Path<String>, axum::Extension(
 #[derive(Deserialize)]
 struct Since { since: Option<String> }
 
-async fn list(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<Since>) -> Response {
+async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<Since>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     let since = match q.since.as_deref().map(DateTime::parse_from_rfc3339) {
         None => None,
@@ -183,10 +188,11 @@ async fn list(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query
         items.retain(|i| i.updated_date >= t);
         items.sort_by_key(|i| i.updated_date);
     }
-    Json(serde_json::json!({ "snapshot": snapshot.to_rfc3339(), "store": soul.id, "items": items })).into_response()
+    Json(serde_json::json!({ "snapshot": snapshot.to_rfc3339(), "store": soul.pan_store(), "items": items })).into_response()
 }
 
-async fn one(State(app): State<Shared>, Path((id, item)): Path<(String, String)>) -> Response {
+async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
+    let id = (org, store);
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     match soul.get(&item) {
         Some(i) => Json(i).into_response(),
@@ -194,7 +200,8 @@ async fn one(State(app): State<Shared>, Path((id, item)): Path<(String, String)>
     }
 }
 
-async fn cancel(State(app): State<Shared>, Path((id, item)): Path<(String, String)>) -> Response {
+async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
+    let id = (org, store);
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     let result = tokio::task::spawn_blocking(move || soul.update(&item, |i| {
         if i.status != Status::Queued {
@@ -211,14 +218,14 @@ async fn cancel(State(app): State<Shared>, Path((id, item)): Path<(String, Strin
     }
 }
 
-async fn sparql_get(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
     match q.get("query") {
         Some(text) => sparql(app, id, text.clone()).await,
         None => error(StatusCode::BAD_REQUEST, "missing ?query="),
     }
 }
 
-async fn sparql_post(State(app): State<Shared>, Path(id): Path<String>, headers: axum::http::HeaderMap, body: String) -> Response {
+async fn sparql_post(State(app): State<Shared>, Path(id): Path<(String, String)>, headers: axum::http::HeaderMap, body: String) -> Response {
     let form = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
     let text = if form {
@@ -238,7 +245,7 @@ PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n";
 
 /// Parse with the store's base, rewrite with calamus, evaluate with the
 /// default view = the unnamed graph plus Horae's graph. Any error refuses.
-async fn sparql(app: Shared, id: String, text: String) -> Response {
+async fn sparql(app: Shared, id: (String, String), text: String) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), String> {
         let parser = spargebra::SparqlParser::new().with_base_iri(&soul.base).map_err(|e| e.to_string())?;

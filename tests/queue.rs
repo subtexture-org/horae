@@ -49,7 +49,7 @@ fn the_file_is_the_record_and_the_graph_comes_back_from_it() {
 
 #[test]
 fn a_claim_is_taken_once_in_priority_then_age_order() {
-    let soul = Soul::open(&temp_soul("claim", false)).unwrap();
+    let soul = Soul::open(&temp_soul("claim", true)).unwrap();
     let late = soul.add(image("later, lower lane", 2)).unwrap();
     let first = soul.add(image("urgent", 0)).unwrap();
     let got = soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
@@ -114,4 +114,12 @@ fn the_copia_stamp_lands_before_the_pixels_and_replaces_an_old_one() {
     assert_eq!(once.len(), png.len() + (once.len() - png.len()), "only added bytes");
     std::fs::write(std::env::temp_dir().join("horae2-stamped.png"), &once).unwrap();
     std::fs::write(std::env::temp_dir().join("horae2-block.xml"), &block).unwrap();
+}
+
+/// The Subtexture Standard, section 8: a store with no org and store name
+/// cannot be named, so it is not served.
+#[test]
+fn a_soul_with_no_squad_and_username_is_not_served() {
+    let err = Soul::open(&temp_soul("unnamed", false)).err().expect("refused");
+    assert!(err.to_string().contains("not served"), "{err}");
 }

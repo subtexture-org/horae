@@ -31,13 +31,22 @@ For each soul, inside its own `.horae/` folder (git-ignored):
 
 ## Routes
 
-    GET  /health
-    GET  /stores
-    POST /stores/{id}/queue                  add an item
-    GET  /stores/{id}/queue[?since=RFC3339]  list items
-    GET  /stores/{id}/queue/{item}
-    POST /stores/{id}/queue/{item}/cancel    while queued
-    GET|POST /stores/{id}/sparql             read-only SPARQL
+The Subtexture Standard's shape, `/{app}/{org}/{store}/...`: org is the soul's
+squad and store its username, from `.lex/repo.yml`. A soul without both is not
+served.
+
+    GET  /horae/health
+    GET  /horae/whoami                                 who horaed takes the caller to be
+    GET  /horae/stores                                 org, store, base, folder, as_of
+    POST /horae/{org}/{store}/queue                    add an item
+    GET  /horae/{org}/{store}/queue[?since=RFC3339]    list items
+    GET  /horae/{org}/{store}/queue/{item}
+    POST /horae/{org}/{store}/queue/{item}/cancel      while queued
+    GET|POST /horae/{org}/{store}/sparql               read-only SPARQL, through calamus
+    POST /horae/{org}/{store}/enqueue                  the Python Horae's request body
+
+A request may also be filed with no daemon running: write `{id}.json` into the
+soul's `.horae/files/` (temp file, then rename). horaed takes it within 2 seconds.
 
 An image item: `{"process": "image", "origin": "direct", "payload": {"prompt": "..."}}`.
 

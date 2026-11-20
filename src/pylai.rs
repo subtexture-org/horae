@@ -1,7 +1,8 @@
-//! The Python Horae's door, kept so its callers move by a port and nothing
-//! else: `POST /pylai/enqueue?soul=<genesis sha>` and `GET /pylai/health`.
-//! Same body (kebab-case keys), same refusals, same answer `{"id": ...}`.
-//! The id is now the queue item's id (a string) where it was a row number.
+//! The Python Horae's request body, kept so its callers change only the URL:
+//! `POST /horae/{org}/{store}/enqueue` takes what `POST /pylai/enqueue?soul=`
+//! took. Same body (kebab-case keys), same refusals, same answer
+//! `{"id": ...}`; the id is the queue item's id (a string), not a row number.
+//! The store is named by org and store only (the Subtexture Standard).
 //!
 //! Taken: the three request kinds callers actually sent in the month before
 //! the port (counted across all five souls' queues on 2026-11-19):
@@ -19,7 +20,7 @@
 use crate::copia;
 use crate::http::{find_soul, App, Seen};
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
-use axum::extract::{Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -148,28 +149,9 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
     obj
 }
 
-#[derive(Deserialize)]
-pub struct SoulQuery { #[serde(default)] soul: String }
-
-pub async fn health(State(app): State<Arc<App>>) -> Response {
-    let mut souls: Vec<&str> = app.souls.iter().map(|s| s.id.as_str()).collect();
-    souls.sort();
-    Json(serde_json::json!({ "service": "horae", "door": "pylai", "version": env!("CARGO_PKG_VERSION"), "souls": souls, "queue_kind": "files" })).into_response()
-}
-
-pub async fn enqueue(State(app): State<Arc<App>>, Query(q): Query<SoulQuery>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
-    let sha = q.soul.trim().to_string();
-    let soul = if sha.is_empty() {
-        if app.souls.len() == 1 { app.souls[0].clone() } else {
-            return refuse(StatusCode::BAD_REQUEST, "enqueue_soul",
-                format!("no ?soul= given and {} souls are registered; say which queue this lands in", app.souls.len()));
-        }
-    } else {
-        match find_soul(&app, &sha) {
-            Some(s) => s,
-            None => return refuse(StatusCode::NOT_FOUND, "enqueue_soul",
-                format!("unknown soul {sha:?}, not registered with this engine (accepting it would file work nobody drains)")),
-        }
+pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
+    let Some(soul) = find_soul(&app, &org, &store) else {
+        return refuse(StatusCode::NOT_FOUND, "enqueue_soul", format!("no store {org}/{store} here (accepting it would file work nobody drains)"));
     };
     let b: Body = match serde_json::from_slice(&body) {
         Ok(b) => b,

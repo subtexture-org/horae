@@ -30,10 +30,15 @@ async fn run() -> anyhow::Result<()> {
     if souls.is_empty() {
         anyhow::bail!("no soul opened; list soul folders under souls = [...] in {}", horae2::config::path().display());
     }
+    let mut names: Vec<String> = souls.iter().map(|s| s.pan_store()).collect();
+    names.sort();
+    if names.windows(2).any(|w| w[0] == w[1]) {
+        anyhow::bail!("two soul folders name the same org/store; refusing to start");
+    }
     let mut ids: Vec<&str> = souls.iter().map(|s| s.id.as_str()).collect();
     ids.sort();
     if ids.windows(2).any(|w| w[0] == w[1]) {
-        anyhow::bail!("two soul folders share one genesis sha; refusing to start");
+        anyhow::bail!("two soul folders are copies of one repository; refusing to start");
     }
 
     horae2::worker::spawn(cfg.clone(), souls.clone());

@@ -15,8 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub struct Soul {
-    /// The store's id in routes: the repo's genesis sha (what pand uses today).
+    /// The repo's first-commit id. Internal only (the Subtexture Standard,
+    /// section 1): never in a URL, a response or a message.
     pub id: String,
+    /// The two names a store is known by (Standard, section 1): its org (the
+    /// squad) and its store name (the username), from `.lex/repo.yml`.
+    pub org: String,
+    pub name: String,
     pub root: PathBuf,
     /// `https://repolex.ai/{squad}/{user}/`, or `https://repolex.ai/` until
     /// the repo has a squad and username.
@@ -50,10 +55,12 @@ impl Soul {
             .ok_or_else(|| anyhow!("{}: no genesis_sha in .lex/repo.yml", root.display()))?;
         let squad = repo_value(&root, "squad");
         let username = repo_value(&root, "username");
-        let base = match (&squad, &username) {
-            (Some(s), Some(u)) => format!("https://repolex.ai/{s}/{u}/"),
-            _ => "https://repolex.ai/".to_string(),
+        // A store with no org and store name cannot be named (Standard,
+        // section 8): it is not served.
+        let (Some(org), Some(name)) = (squad.clone(), username.clone()) else {
+            anyhow::bail!("{}: not served, .lex/repo.yml names no squad and username", root.display());
         };
+        let base = format!("https://repolex.ai/{org}/{name}/");
         let dir = root.join(".horae");
         let files = dir.join("files");
         let spool = dir.join("spool");
@@ -62,18 +69,15 @@ impl Soul {
         let store = Store::open(dir.join("oxigraph"))
             .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, root, base, username, squad, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
+        let soul = Soul { id, org, name, root, base, username, squad, files, spool, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
 
-    /// This soul's pand store as `{org}/{store}`: its squad and username.
-    /// goodlux, 2026-11-20, the shape for the whole stack:
-    /// `/{daemon}/{org}/{store}/...`, so pand's is `/pan/7r1pl3f0rc3/s3lk13/`.
-    /// A soul with no squad is `default/{username or genesis sha}`.
+    /// This soul's store as `{org}/{store}`, the same two names in every
+    /// daemon's URL (`/pan/7r1pl3f0rc3/s3lk13/...`).
     pub fn pan_store(&self) -> String {
-        let store = self.username.as_deref().unwrap_or(&self.id);
-        format!("{}/{store}", self.squad.as_deref().unwrap_or("default"))
+        format!("{}/{}", self.org, self.name)
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
