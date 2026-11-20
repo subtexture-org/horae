@@ -66,6 +66,13 @@ impl Soul {
         Ok(soul)
     }
 
+    /// This soul's pand store, by name. goodlux, 2026-11-20: a store is named
+    /// by its soul's username in every URL, never the hash (the hash answers
+    /// 404). The genesis sha only for a soul with no username.
+    pub fn pan_store(&self) -> &str {
+        self.username.as_deref().unwrap_or(&self.id)
+    }
+
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
         self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
