@@ -62,6 +62,10 @@ pub fn router(app: Shared) -> Router {
         .route("/horae/{org}/{store}/sparql", get(sparql_get).post(sparql_post))
         // The Python Horae's request body, so its callers change only the URL.
         .route("/horae/{org}/{store}/enqueue", post(crate::pylai::enqueue))
+        // A picture comes inline as base64 (coquette import): a 3 MB render is
+        // 4 MB on the wire, and coquette takes files up to 64 MB (86 MB as
+        // base64). axum's own default is 2 MB.
+        .layer(axum::extract::DefaultBodyLimit::max(96 * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(app.clone(), identify))
         .with_state(app)
 }
