@@ -30,24 +30,56 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 
-/// What a clip request must carry, and the only values its picture is made
-/// from. horaed decides none of them: no size from the still, no default
-/// length, seed or strength (goodlux, 2026-11-21: the producer passes the
-/// right parameters; horaed passes them on unchanged).
-pub const REQUIRED: [&str; 8] = ["prompt", "startImage", "aspectRatio", "megapixels", "seconds", "seed", "strength", "imgCompression"];
+/// What a clip request must carry. The producer sends a Pan id, not a
+/// picture, so the still's preparation is horaed's (goodlux, 2026-11-21):
+/// it reads the still from Pan, picks the nearest LTX ratio, crops to it and
+/// sends the cropped still. A `seed` and `setId` may come with the request.
+pub const REQUIRED: [&str; 2] = ["prompt", "startImage"];
+
+/// Held here, not sent by the producer: the values Selkie's clip scripts
+/// used (her clip spec, section 2).
+const MEGAPIXELS: f64 = 2.1;
+const SECONDS: i64 = 12;
+const STRENGTH: f64 = 0.8;
+const IMG_COMPRESSION: i64 = 35;
+const SEED: i64 = 216;
 
 /// The aspect ratios LTX's workflow sizes correctly: exactly the options of
 /// its ResolutionSelector node (ComfyUI comfy_extras.nodes_resolution, read
 /// from the clip server's object_info 2026-11-21). A request names one by its
-/// ratio ("3:4"); any other ratio is refused (goodlux, 2026-11-21).
+/// ratio ("3:4"). horaed picks the nearest to the still's own shape.
 pub const RATIOS: [(&str, &str); 8] = [
     ("1:1", "1:1 (Square)"), ("2:3", "2:3 (Portrait Photo)"), ("3:2", "3:2 (Photo)"),
     ("3:4", "3:4 (Portrait Standard)"), ("4:3", "4:3 (Standard)"),
     ("9:16", "9:16 (Portrait Widescreen)"), ("16:9", "16:9 (Widescreen)"), ("21:9", "21:9 (Ultrawide)"),
 ];
 
-fn ratio_option(r: &str) -> Option<&'static str> {
-    RATIOS.iter().find(|(k, _)| *k == r.trim()).map(|(_, v)| *v)
+/// The LTX ratio nearest the still's shape (closest on a log scale, so 2:3
+/// and 3:2 are equally far from 1:1), as its short form and the selector's
+/// option.
+fn nearest(w: u32, h: u32) -> (&'static str, &'static str) {
+    let shape = (w as f64 / h as f64).ln();
+    let of = |k: &str| { let (a, b) = k.split_once(':').unwrap(); (a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap()).ln() };
+    *RATIOS.iter().min_by(|x, y| (of(x.0) - shape).abs().total_cmp(&(of(y.0) - shape).abs())).unwrap()
+}
+
+/// The still, centre-cropped to the nearest LTX ratio (the largest box of
+/// that ratio inside it, nothing scaled), as PNG; and the selector option.
+fn fit(still: &[u8]) -> Result<(Vec<u8>, &'static str), Failure> {
+    let img = image::load_from_memory(still).map_err(|e| Failure::Refused(format!("start still unreadable: {e}")))?;
+    let (w, h) = (img.width(), img.height());
+    let (short, option) = nearest(w, h);
+    let (a, b) = short.split_once(':').unwrap();
+    let (a, b): (u64, u64) = (a.parse().unwrap(), b.parse().unwrap());
+    let (cw, ch) = if (w as u64) * b > (h as u64) * a {
+        (((h as u64) * a / b) as u32, h)
+    } else {
+        (w, ((w as u64) * b / a) as u32)
+    };
+    let cropped = img.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
+    let mut out = std::io::Cursor::new(Vec::new());
+    cropped.write_to(&mut out, image::ImageFormat::Png).map_err(|e| Failure::Refused(format!("cropped still: {e}")))?;
+    Ok((out.into_inner(), option))
 }
 
 fn gen(cfg: &Config, rest: &str) -> String {
@@ -97,42 +129,21 @@ fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, 
     Ok((stored.to_string(), server))
 }
 
-/// The request's own values, by name, as the graph takes them. A value the
-/// request lacks is a refusal naming it, never a stand-in.
-fn needed(p: &serde_json::Value) -> Result<(&'static str, f64, i64, i64, f64, i64), Failure> {
-    if let Some(m) = missing(p) { return Err(Failure::Refused(format!("clip request lacks {m}"))); }
-    let int = |k: &str| p.get(k).and_then(|v| v.as_i64());
-    let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
-    let ratio = p.get("aspectRatio").and_then(|v| v.as_str()).and_then(ratio_option);
-    match (ratio, num("megapixels"), int("seconds"), int("seed"), num("strength"), int("imgCompression")) {
-        (Some(r), Some(mp), Some(sec), Some(seed), Some(st), Some(c)) => Ok((r, mp, sec, seed, st, c)),
-        _ => Err(Failure::Refused("clip request values are the wrong kind (see README, What a clip request carries)".into())),
-    }
-}
-
 /// The REQUIRED values a clip payload lacks, named; None when it has them all.
 pub fn missing(p: &serde_json::Value) -> Option<String> {
-    let gone: Vec<&str> = REQUIRED.iter().copied().filter(|k| match p.get(*k) {
-        Some(serde_json::Value::String(s)) => s.trim().is_empty(),
-        Some(serde_json::Value::Number(_)) => false,
-        _ => true,
-    }).collect();
-    if !gone.is_empty() {
-        return Some(gone.iter().map(|k| format!("payload.{k}")).collect::<Vec<_>>().join(", "));
-    }
-    let r = p.get("aspectRatio").and_then(|v| v.as_str()).unwrap_or_default();
-    ratio_option(r).is_none().then(|| format!(
-        "payload.aspectRatio as one of {} (got {r:?})", RATIOS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")))
+    let gone: Vec<String> = REQUIRED.iter().filter(|k| !p.get(**k).and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()))
+        .map(|k| format!("payload.{k}")).collect();
+    (!gone.is_empty()).then(|| gone.join(", "))
 }
 
-/// The ComfyUI graph for one clip: the template with the request's values
-/// set in, and the start still wired to both of LTX's passes. The size is the
-/// template's ResolutionSelector's, from the request's ratio and megapixels;
-/// both passes read it (the first at half, as the template does). horaed
-/// computes none.
-fn graph(item: &QueueItem, start: &str) -> Result<serde_json::Value, Failure> {
+/// The ComfyUI graph for one clip: the template, the cropped still's ratio
+/// in its ResolutionSelector (which turns ratio and megapixels into the size
+/// both passes read, the first at half), and the still wired to both passes.
+fn graph(item: &QueueItem, start: &str, ratio: &str) -> Result<serde_json::Value, Failure> {
     let p = &item.payload;
-    let (ratio, megapixels, seconds, seed, strength, compression) = needed(p)?;
+    if let Some(m) = missing(p) { return Err(Failure::Refused(format!("clip request lacks {m}"))); }
+    let seed = p.get("seed").and_then(|v| v.as_i64()).unwrap_or(SEED);
+    let (megapixels, seconds, strength, compression) = (MEGAPIXELS, SECONDS, STRENGTH, IMG_COMPRESSION);
     let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
     let o = g.as_object_mut().unwrap();
     // The template's prompt-helper branch is off; its nodes do not survive
@@ -197,8 +208,9 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
 fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref())?;
-    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
-    let g = graph(item, &start)?;
+    let (cropped, ratio) = fit(&start_png)?;
+    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), cropped)?;
+    let g = graph(item, &start, ratio)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
     let queued: serde_json::Value = check(resp, "clip queue")?.json().map_err(|e| Failure::Bounce(format!("queue reply unreadable: {e}")))?;
@@ -461,44 +473,47 @@ mod tests {
             related_to_id: vec![], process: Process::Clip, origin: crate::item::Origin::Direct,
             status: Status::Queued, step: Some(Step::Render), priority: 1, claimed_date: None, claimed_by: None,
             attempts: 0, last_error: None,
-            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film",
-                "aspectRatio": "3:4", "megapixels": 2.1, "seconds": 12, "seed": 216, "strength": 0.8, "imgCompression": 35}),
+            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film"}),
         }
     }
 
     #[test]
-    fn the_request_values_reach_the_graph_unchanged() {
-        let g = graph(&clip(), "s.png").unwrap();
+    fn the_graph_takes_the_ratio_and_the_held_values() {
+        let g = graph(&clip(), "s.png", "3:4 (Portrait Standard)").unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
         assert_eq!(g["409"]["inputs"]["aspect_ratio"], "3:4 (Portrait Standard)");
         assert_eq!(g["409"]["inputs"]["megapixels"], 2.1);
-        assert_eq!(g["405:372"]["inputs"]["value"], serde_json::json!(["409", 0]));
         assert_eq!(g["405:362"]["inputs"]["value"], 12);
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
         assert_eq!(g["i4"]["inputs"]["strength"], 0.8);
         assert_eq!(g["i3"]["inputs"]["img_compression"], 35);
-        // Both passes size the still from the selector's width and height.
         assert_eq!(g["i5"]["inputs"]["width"], serde_json::json!(["405:372", 0]));
-        assert!(g.get("405:382").is_none());
+        let mut item = clip();
+        item.payload["seed"] = 7.into();
+        assert_eq!(graph(&item, "s.png", "1:1 (Square)").unwrap()["405:339"]["inputs"]["noise_seed"], 7);
     }
 
     #[test]
     fn a_missing_value_is_refused_by_name() {
         let mut item = clip();
-        item.payload.as_object_mut().unwrap().remove("seed");
-        item.payload.as_object_mut().unwrap().remove("megapixels");
-        assert_eq!(missing(&item.payload).as_deref(), Some("payload.megapixels, payload.seed"));
-        assert!(graph(&item, "s.png").is_err());
+        item.payload.as_object_mut().unwrap().remove("startImage");
+        assert_eq!(missing(&item.payload).as_deref(), Some("payload.startImage"));
+        assert!(graph(&item, "s.png", "1:1 (Square)").is_err());
         assert_eq!(missing(&clip().payload), None);
     }
 
     #[test]
-    fn only_ltx_ratios_are_taken() {
-        let mut item = clip();
-        item.payload["aspectRatio"] = "5:4".into();
-        assert!(missing(&item.payload).unwrap().contains("aspectRatio as one of 1:1, 2:3"));
-        item.payload["aspectRatio"] = "16:9".into();
-        assert_eq!(missing(&item.payload), None);
+    fn the_still_is_cropped_to_its_nearest_ltx_ratio() {
+        let png = |w: u32, h: u32| { let mut o = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(w, h).write_to(&mut o, image::ImageFormat::Png).unwrap(); o.into_inner() };
+        let size = |b: &[u8]| { let i = image::load_from_memory(b).unwrap(); (i.width(), i.height()) };
+        let (out, r) = fit(&png(1664, 2048)).unwrap();   // 13:16, nearest 3:4
+        assert_eq!(r, "3:4 (Portrait Standard)");
+        assert_eq!(size(&out), (1536, 2048));
+        let (out, r) = fit(&png(1920, 1080)).unwrap();   // already 16:9
+        assert_eq!((r, size(&out)), ("16:9 (Widescreen)", (1920, 1080)));
+        assert_eq!(nearest(1000, 1000).0, "1:1");
+        assert_eq!(nearest(1000, 1500).0, "2:3");
     }
 
     #[test]

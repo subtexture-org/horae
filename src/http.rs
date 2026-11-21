@@ -57,7 +57,7 @@ fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Respons
     info(title = "horaed", description = "Horae, the processing queue: every soul's queue on this machine, one door. Items are received, processed (image renders through Iris, clips through Iris's LTX), labelled and delivered to Pan. This document IS the interface spec."),
     paths(health, whoami, stores, add, list, one, cancel, sparql_get, sparql_post, crate::pylai::enqueue),
     components(schemas(crate::item::QueueItem, crate::item::Process, crate::item::Status, crate::item::Step, crate::item::Origin, NewItem,
-                       crate::api::ImagePayload, crate::api::ClipPayload, crate::api::AspectRatio, crate::pylai::Body,
+                       crate::api::ImagePayload, crate::api::ClipPayload, crate::pylai::Body,
                        crate::api::ErrorBody, crate::api::EnqueueRefusal, crate::api::EnqueueAnswer, crate::api::HealthResponse,
                        crate::api::StoreCounts, crate::api::WhoAmI, crate::api::StoreInfo, crate::api::AsOf, crate::api::QueueList)),
     tags(

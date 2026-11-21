@@ -162,7 +162,7 @@ pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Optio
         Process::Image => Err("an image item needs payload.prompt or payload.conversation".into()),
         Process::Clip => match crate::clip::missing(payload) {
             None => Ok(Some(Step::Render)),
-            Some(m) => Err(format!("a clip item needs {m} (horaed fills in no value of its own)")),
+            Some(m) => Err(format!("a clip item needs {m}")),
         },
         Process::Dream => Ok(None),
     }

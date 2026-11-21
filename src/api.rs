@@ -119,65 +119,30 @@ pub struct ImagePayload {
     pub set_id: Option<String>,
 }
 
-/// `payload` of a new item with `"process": "clip"`. Every field except
-/// `setId` is required; horaed fills in none and does not resize or measure
-/// the still. A missing field, or a ratio not listed, is refused naming it.
+/// `payload` of a new item with `"process": "clip"`. Send the start still's
+/// Pan id, not a picture: horaed reads the still from Pan, centre-crops it to
+/// the nearest LTX ratio (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9) and sends
+/// the cropped still. horaed holds the rest: 2.1 megapixels, 12 seconds,
+/// strength 0.8, img_compression 35. A missing required field is refused naming it.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipPayload {
     /// The motion prompt, sent to LTX verbatim.
     #[schema(example = "She turns toward the window. The camera is fixed.")]
     pub prompt: String,
-    /// The start still in Pan: a bare id or `<pan/Image/{id}>`. Uploaded unchanged;
-    /// LTX's workflow centre-crops a still of another ratio to the clip's.
+    /// The start still in Pan: a bare id or `<pan/Image/{id}>`.
     #[schema(example = "<pan/Image/gtoquhei>")]
     pub start_image: String,
-    /// One of the ratios LTX's ResolutionSelector sizes correctly.
-    #[schema(example = "3:4")]
-    pub aspect_ratio: AspectRatio,
-    /// The clip's size; ResolutionSelector turns ratio and megapixels into width and height.
-    #[schema(example = 2.1)]
-    pub megapixels: f64,
-    /// Clip length in seconds.
-    #[schema(example = 12)]
-    pub seconds: i64,
-    /// The noise seed.
+    /// The noise seed; 216 when not sent.
     #[schema(example = 216)]
-    pub seed: i64,
-    /// How strongly the still holds the clip, 0 to 1 (LTX image-to-video strength).
-    #[schema(example = 0.8)]
-    pub strength: f64,
-    /// LTXVPreprocess img_compression for the still.
-    #[schema(example = 35)]
-    pub img_compression: i64,
+    pub seed: Option<i64>,
     /// The Pan VideoSet the clip joins.
     #[schema(example = "my-film")]
     pub set_id: Option<String>,
 }
 
-/// The aspect ratios a clip may ask for (clip::RATIOS).
-#[derive(Serialize, ToSchema)]
-pub enum AspectRatio {
-    #[serde(rename = "1:1")] Square,
-    #[serde(rename = "2:3")] PortraitPhoto,
-    #[serde(rename = "3:2")] Photo,
-    #[serde(rename = "3:4")] PortraitStandard,
-    #[serde(rename = "4:3")] Standard,
-    #[serde(rename = "9:16")] PortraitWidescreen,
-    #[serde(rename = "16:9")] Widescreen,
-    #[serde(rename = "21:9")] Ultrawide,
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_spec_lists_every_clip_ratio_horaed_takes() {
-        let schema = serde_json::to_value(<super::AspectRatio as utoipa::PartialSchema>::schema()).unwrap();
-        let listed: Vec<String> = schema["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
-        let taken: Vec<String> = crate::clip::RATIOS.iter().map(|(k, _)| k.to_string()).collect();
-        assert_eq!(listed, taken);
-    }
-
     #[test]
     fn the_spec_lists_every_clip_field_horaed_requires() {
         let schema = serde_json::to_value(<super::ClipPayload as utoipa::PartialSchema>::schema()).unwrap();

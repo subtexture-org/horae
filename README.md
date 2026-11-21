@@ -60,35 +60,27 @@ The vocabulary is `ontology/horae.ttl`.
 
 ## What a clip request carries
 
-horaed makes a clip from the request's values and nothing else. It does not
-resize, crop or measure the start still, and it fills in no value of its own:
-a request missing any field below is refused at the door, naming the field.
-The producer (coquette or any other client) decides every one of them.
+A clip request names its start still by Pan id; it does not carry a picture.
+horaed reads the still from Pan, picks the nearest of the ratios LTX's
+workflow sizes correctly (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9),
+centre-crops the still to it (the largest box of that ratio, nothing scaled)
+and sends the cropped still to the clip server. The workflow's
+ResolutionSelector turns the ratio and 2.1 megapixels into the clip's size.
+horaed holds the other values: 12 seconds, strength 0.8, img_compression 35.
 
 POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 
 | Field | Type | What it is |
 |---|---|---|
-| `prompt` | text | The motion prompt, sent to LTX verbatim. |
-| `startImage` | text | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. horaed uploads it unchanged; send a still in the clip's ratio, since LTX's workflow centre-crops anything else to it. |
-| `aspectRatio` | text | One of the ratios LTX's workflow sizes correctly: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9`. Anything else is refused. |
-| `megapixels` | number | The clip's size. The workflow's ResolutionSelector turns ratio and megapixels into width and height. |
-| `seconds` | integer | Clip length. |
-| `seed` | integer | The noise seed. |
-| `strength` | number | How strongly the still holds the clip, 0 to 1 (LTX's image-to-video strength). |
-| `imgCompression` | integer | LTX's still preprocessing compression (`LTXVPreprocess` img_compression). |
+| `prompt` | text, required | The motion prompt, sent to LTX verbatim. |
+| `startImage` | text, required | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. |
+| `seed` | integer, optional | The noise seed; 216 when not sent. |
 | `setId` | text, optional | The Pan VideoSet the clip joins. |
-
-Example:
 
 ```json
 {"process": "clip", "payload": {
   "prompt": "She turns toward the window. The camera is fixed.",
-  "startImage": "<pan/Image/gtoquhei>",
-  "aspectRatio": "3:4", "megapixels": 2.1, "seconds": 12,
-  "seed": 216, "strength": 0.8, "imgCompression": 35,
-  "setId": "my-film"}}
+  "startImage": "<pan/Image/gtoquhei>", "seed": 216, "setId": "my-film"}}
 ```
 
-The values in the example are the ones Selkie's scripts used; they are an
-example, not defaults.
+The full interface is in horaed's Swagger (see Interface spec).
