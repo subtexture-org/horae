@@ -21,7 +21,7 @@
 use crate::config::Config;
 use crate::item::{now, Process, QueueItem, Status, Step};
 use crate::soul::Soul;
-use crate::worker::{check, classify, deliver_bytes, fail, find_linked, Failure, BACKOFF, IDLE};
+use crate::worker::{as_caller, check, classify, deliver_bytes, fail, find_linked, Failure, BACKOFF, IDLE};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,10 +53,10 @@ fn still_id(address: &str) -> &str {
     a.rsplit('/').next().unwrap_or(a)
 }
 
-fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str) -> Result<Vec<u8>, Failure> {
+fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>) -> Result<Vec<u8>, Failure> {
     let id = still_id(address);
     let url = format!("{}/pan/media/{}", cfg.pan_url.trim_end_matches('/'), urlencode(id));
-    let resp = http.get(url).timeout(FETCH_TIMEOUT).send().map_err(classify)?;
+    let resp = as_caller(token, "still", || http.get(&url).timeout(FETCH_TIMEOUT))?;
     let bytes = check(resp, "still")?.bytes().map_err(|e| Failure::Bounce(format!("still unreadable: {e}")))?;
     Ok(bytes.to_vec())
 }
@@ -187,7 +187,7 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
 /// Upload the start still and queue the graph; the server and prompt id.
 fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
     let p = &item.payload;
-    let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default())?;
+    let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref())?;
     let shape = aspect(&start_png);
     let size = size(&start_png);
     let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
@@ -306,13 +306,7 @@ fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::Fixed
 fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
     let Some(prompt) = text(p, "prompt") else { return Ok(()) };
     let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(id)));
-    let send = |token: Option<&str>| {
-        let mut req = http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"renderPrompt": prompt}));
-        if let Some(t) = token { req = req.bearer_auth(t); }
-        req.send().map_err(classify)
-    };
-    let mut resp = send(token)?;
-    if token.is_some() && resp.status().as_u16() == 401 { resp = send(None)?; }
+    let resp = as_caller(token, "renderPrompt", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"renderPrompt": prompt})))?;
     check(resp, "renderPrompt")?;
     Ok(())
 }
@@ -364,7 +358,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                     .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).unwrap_or(item.updated_date);
                 let target = format!("{}horae/QueueItem/{}", soul.base, item.id);
                 let token = soul.token(&item.id);
-                let result = match find_linked(cfg, http, soul, &[target]) {
+                let result = match find_linked(cfg, http, soul, &[target], token.as_deref()) {
                     Err(f) => Err(f),
                     Ok(Some(found)) => { eprintln!("horaed: {} clip already in pand as {found}, sending nothing", item.id); Ok((found, None)) }
                     Ok(None) => match std::fs::read(&path) {

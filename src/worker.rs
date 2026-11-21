@@ -123,22 +123,39 @@ fn bracket(iri: &str) -> String {
 /// gives the same `<copia/Moment/{id}>` once its store has a root
 /// (`{base}copia/Moment/{id}`). Asking for only one would find nothing on
 /// the other side of the migration, and the picture would be sent twice.
-fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str) -> Result<Option<String>, Failure> {
-    find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)])
+fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str, token: Option<&str>) -> Result<Option<String>, Failure> {
+    find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)], token)
 }
 
 /// The pand id of media already linked (by any spelling of relatedToId) to
 /// one of `targets`, if any. A lookup that fails is a bounce.
-pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String]) -> Result<Option<String>, Failure> {
+/// One request to pand as the caller: with their token when there is one.
+/// A refused token (an expired grant) is logged and the request is sent once
+/// more without it, as delivery does; who may do what is pand's to decide.
+pub(crate) fn as_caller(token: Option<&str>, what: &str, build: impl Fn() -> reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response, Failure> {
+    let send = |t: Option<&str>| {
+        let req = build();
+        match t { Some(t) => req.bearer_auth(t), None => req }.send().map_err(classify)
+    };
+    let resp = send(token)?;
+    if token.is_some() && resp.status().as_u16() == 401 {
+        let why: String = resp.text().unwrap_or_default().chars().take(300).collect();
+        eprintln!("horaed: pand refused the caller's token for {what} ({why}); asking without it");
+        return send(None);
+    }
+    Ok(resp)
+}
+
+pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>) -> Result<Option<String>, Failure> {
     let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(
         "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
          <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?target {{ {v} }} \
          GRAPH ?g {{ ?media ?link ?target }} }} LIMIT 2",
         p = copia::PAN_NS, v = values.join(" "));
-    let resp = http.get(format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store()))
-        .query(&[("query", query)]).header("Accept", "application/sparql-results+json")
-        .timeout(DELIVER_TIMEOUT).send().map_err(classify)?;
+    let url = format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
+    let resp = as_caller(token, "lookup", || http.get(&url)
+        .query(&[("query", &query)]).header("Accept", "application/sparql-results+json").timeout(DELIVER_TIMEOUT))?;
     let status = resp.status();
     if !status.is_success() {
         let body: String = resp.text().unwrap_or_default().chars().take(300).collect();
@@ -190,7 +207,7 @@ pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul
 
 /// Deliver one picture: adopt what pand already holds, else stamp and send.
 fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
-    if let Some(found) = find_in_pan(cfg, http, soul, &s.moment)? {
+    if let Some(found) = find_in_pan(cfg, http, soul, &s.moment, token)? {
         eprintln!("horaed: {} Moment {} already in pand as {found}, sending nothing", item.id, s.moment);
         return Ok((found, None));
     }
