@@ -92,6 +92,19 @@ fn aspect(payload: &serde_json::Value, still: &[u8]) -> &'static str {
     }
 }
 
+/// The clip's own size when no `aspect` is asked for: the start still's
+/// shape at about MEGAPIXELS, each side a multiple of 64 (so the half-size
+/// first stage stays a multiple of 32). The still is then barely cropped,
+/// where a preset shape (3:4 for a 13:16 still) trims its top and bottom.
+fn size(payload: &serde_json::Value, still: &[u8]) -> Option<(i64, i64)> {
+    if text(payload, "aspect").is_some() { return None; }
+    let (w, h) = png_size(still)?;
+    let (w, h) = (w as f64, h as f64);
+    let k = (MEGAPIXELS * 1_000_000.0 / (w * h)).sqrt();
+    let side = |x: f64| (((x * k) / 64.0).round() as i64).max(1) * 64;
+    Some((side(w), side(h)))
+}
+
 /// Upload one still to the clip's server; the name ComfyUI stored it under,
 /// and the server (named by Arke on the first upload).
 fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, name: &str, png: Vec<u8>) -> Result<(String, String), Failure> {
@@ -109,7 +122,7 @@ fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, 
 }
 
 /// The ComfyUI graph for one clip: the template, then the still(s) wired in.
-fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str) -> Result<serde_json::Value, Failure> {
+fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str, size: Option<(i64, i64)>) -> Result<serde_json::Value, Failure> {
     let p = &item.payload;
     let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
     let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
@@ -124,6 +137,11 @@ fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str) -> Resul
     set(&mut g, "405:362", "value", serde_json::json!(num("seconds").unwrap_or(SECONDS) as i64));
     set(&mut g, "409", "megapixels", serde_json::json!(MEGAPIXELS));
     set(&mut g, "409", "aspect_ratio", serde_json::json!(shape));
+    if let Some((w, h)) = size {
+        // The width and height the whole graph reads, set outright.
+        set(&mut g, "405:372", "value", serde_json::json!(w));
+        set(&mut g, "405:360", "value", serde_json::json!(h));
+    }
     set(&mut g, "405:339", "noise_seed", serde_json::json!(p.get("seed").and_then(|v| v.as_i64()).unwrap_or(SEED)));
     g["75"]["inputs"]["format"] = "auto".into();
     g["75"]["inputs"]["format.codec"] = "auto".into();
@@ -187,6 +205,7 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> R
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default())?;
     let shape = aspect(p, &start_png);
+    let size = size(p, &start_png);
     let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
     let end = match text(p, "endImage") {
         None => None,
@@ -195,7 +214,7 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> R
             Some(upload(cfg, http, Some(&server), &format!("horae_{}_end.png", item.id), png)?.0)
         }
     };
-    let g = graph(item, &start, end.as_deref(), shape)?;
+    let g = graph(item, &start, end.as_deref(), shape, size)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
     let queued: serde_json::Value = check(resp, "clip queue")?.json().map_err(|e| Failure::Bounce(format!("queue reply unreadable: {e}")))?;
@@ -404,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_sentence_reaches_the_graph_byte_for_byte() {
-        let g = graph(&clip(false), "s.png", None, "3:4 (Portrait Standard)").unwrap();
+        let g = graph(&clip(false), "s.png", None, "3:4 (Portrait Standard)", None).unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
         assert_eq!(g["405:362"]["inputs"]["value"], 12);
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
@@ -414,11 +433,22 @@ mod tests {
 
     #[test]
     fn an_end_still_wires_two_guides_per_stage() {
-        let g = graph(&clip(true), "s.png", Some("e.png"), "1:1 (Square)").unwrap();
+        let g = graph(&clip(true), "s.png", Some("e.png"), "1:1 (Square)", Some((1280, 1600))).unwrap();
+        assert_eq!(g["405:372"]["inputs"]["value"], 1280);
+        assert_eq!(g["405:360"]["inputs"]["value"], 1600);
+        let g = graph(&clip(true), "s.png", Some("e.png"), "1:1 (Square)", None).unwrap();
         assert_eq!(g["aG1"]["inputs"]["frame_idx"], -1);
         assert_eq!(g["bG0"]["inputs"]["strength"], 0.75);
         assert_eq!(g["405:374"]["inputs"]["samples"], serde_json::json!(["c2", 2]));
         assert!(g.get("i4").is_none());
+    }
+
+    #[test]
+    fn the_clip_keeps_the_still_shape() {
+        let png = |w: u32, h: u32| { let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(); b.extend_from_slice(&w.to_be_bytes()); b.extend_from_slice(&h.to_be_bytes()); b.push(8); b };
+        assert_eq!(size(&serde_json::json!({}), &png(1664, 2048)), Some((1280, 1600)));
+        assert_eq!(size(&serde_json::json!({}), &png(1536, 1536)), Some((1472, 1472)));
+        assert_eq!(size(&serde_json::json!({"aspect": "landscape"}), &png(1664, 2048)), None);
     }
 
     #[test]
