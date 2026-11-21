@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+pub mod api;
 pub mod clip;
 pub mod config;
 pub mod copia;

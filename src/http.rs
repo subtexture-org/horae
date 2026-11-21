@@ -10,6 +10,7 @@
 //!   POST /horae/{org}/{store}/queue/{item}/cancel   only while queued
 //!   GET|POST /horae/{org}/{store}/sparql            read-only SPARQL, rewritten by calamus
 //!   POST /horae/{org}/{store}/enqueue               the Python Horae's request body (src/pylai.rs)
+//!   GET  /horae/swagger-ui, /horae/api-docs/openapi.json   this interface spec (ApiDoc)
 
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status};
 use crate::soul::Soul;
@@ -51,7 +52,24 @@ fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Respons
     })
 }
 
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(title = "horaed", description = "Horae, the processing queue: every soul's queue on this machine, one door. Items are received, processed (image renders through Iris, clips through Iris's LTX), labelled and delivered to Pan. This document IS the interface spec."),
+    paths(health, whoami, stores, add, list, one, cancel, sparql_get, sparql_post, crate::pylai::enqueue),
+    components(schemas(crate::item::QueueItem, crate::item::Process, crate::item::Status, crate::item::Step, crate::item::Origin, NewItem,
+                       crate::api::ImagePayload, crate::api::ClipPayload, crate::api::AspectRatio, crate::pylai::Body,
+                       crate::api::ErrorBody, crate::api::EnqueueRefusal, crate::api::EnqueueAnswer, crate::api::HealthResponse,
+                       crate::api::StoreCounts, crate::api::WhoAmI, crate::api::StoreInfo, crate::api::AsOf, crate::api::QueueList)),
+    tags(
+        (name = "meta", description = "Daemon and store status"),
+        (name = "queue", description = "Add, list, read and cancel queue items"),
+        (name = "query", description = "SPARQL over a store's queue graph")
+    )
+)]
+pub struct ApiDoc;
+
 pub fn router(app: Shared) -> Router {
+    use utoipa::OpenApi;
     Router::new()
         .route("/horae/health", get(health))
         .route("/horae/whoami", get(whoami))
@@ -62,6 +80,7 @@ pub fn router(app: Shared) -> Router {
         .route("/horae/{org}/{store}/sparql", get(sparql_get).post(sparql_post))
         // The Python Horae's request body, so its callers change only the URL.
         .route("/horae/{org}/{store}/enqueue", post(crate::pylai::enqueue))
+        .merge(utoipa_swagger_ui::SwaggerUi::new("/horae/swagger-ui").url("/horae/api-docs/openapi.json", ApiDoc::openapi()))
         // A picture comes inline as base64 (coquette import): a 3 MB render is
         // 4 MB on the wire, and coquette takes files up to 64 MB (86 MB as
         // base64). axum's own default is 2 MB.
@@ -109,6 +128,7 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
     }
 }
 
+#[utoipa::path(get, path = "/horae/whoami", tag = "meta", description = "Who horaed takes the caller to be, from the bearer token (none sent: caller null).", responses((status = 200, body = crate::api::WhoAmI), (status = 401, body = crate::api::ErrorBody)))]
 async fn whoami(State(app): State<Shared>, axum::Extension(seen): axum::Extension<Seen>) -> Response {
     Json(serde_json::json!({
         "identity": app.keyring.provider_name(),
@@ -117,6 +137,7 @@ async fn whoami(State(app): State<Shared>, axum::Extension(seen): axum::Extensio
     })).into_response()
 }
 
+#[utoipa::path(get, path = "/horae/health", tag = "meta", responses((status = 200, body = crate::api::HealthResponse)))]
 async fn health(State(app): State<Shared>) -> Response {
     let stores: Vec<_> = app.souls.iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "counts": s.counts(),
@@ -127,6 +148,7 @@ async fn health(State(app): State<Shared>) -> Response {
     })).into_response()
 }
 
+#[utoipa::path(get, path = "/horae/stores", tag = "meta", description = "Every store this horaed serves.", responses((status = 200, body = Vec<crate::api::StoreInfo>)))]
 async fn stores(State(app): State<Shared>) -> Response {
     Json(app.souls.iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "base": s.base, "folder": s.root,
@@ -134,9 +156,10 @@ async fn stores(State(app): State<Shared>) -> Response {
     })).collect::<Vec<_>>()).into_response()
 }
 
-#[derive(Deserialize)]
+/// A new queue item.
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct NewItem {
+pub struct NewItem {
     process: Process,
     #[serde(default)]
     origin: Option<Origin>,
@@ -152,6 +175,10 @@ struct NewItem {
     payload: serde_json::Value,
 }
 
+#[utoipa::path(post, path = "/horae/{org}/{store}/queue", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
+    request_body = NewItem,
+    description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields.",
+    responses((status = 201, body = crate::item::QueueItem), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
 async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     if !new.payload.is_null() && !new.payload.is_object() {
@@ -180,9 +207,16 @@ async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::
     }
 }
 
-#[derive(Deserialize)]
-struct Since { since: Option<String> }
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Since {
+    /// RFC 3339; only items changed at or after it.
+    since: Option<String>,
+}
 
+#[utoipa::path(get, path = "/horae/{org}/{store}/queue", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), Since),
+    description = "Every item in the store; with since, only those changed since then, oldest change first.",
+    responses((status = 200, body = crate::api::QueueList), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
 async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<Since>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     let since = match q.since.as_deref().map(DateTime::parse_from_rfc3339) {
@@ -199,6 +233,8 @@ async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, Query
     Json(serde_json::json!({ "snapshot": snapshot.to_rfc3339(), "store": soul.pan_store(), "items": items })).into_response()
 }
 
+#[utoipa::path(get, path = "/horae/{org}/{store}/queue/{item}", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("item" = String, Path, description = "the queue item's id")),
+    responses((status = 200, body = crate::item::QueueItem), (status = 404, body = crate::api::ErrorBody)))]
 async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
     let id = (org, store);
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
@@ -208,6 +244,9 @@ async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, 
     }
 }
 
+#[utoipa::path(post, path = "/horae/{org}/{store}/queue/{item}/cancel", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("item" = String, Path, description = "the queue item's id")),
+    description = "Cancel an item. Only a queued item can be cancelled.",
+    responses((status = 200, body = crate::item::QueueItem), (status = 404, body = crate::api::ErrorBody), (status = 409, body = crate::api::ErrorBody)))]
 async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
     let id = (org, store);
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
@@ -226,6 +265,9 @@ async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(Strin
     }
 }
 
+#[utoipa::path(get, path = "/horae/{org}/{store}/sparql", tag = "query", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("query" = String, Query, description = "a read-only SPARQL query over the store's queue graph; prefixes horae:, subtexture:, rdf:, xsd: are given")),
+    description = "Read-only SPARQL. SELECT and ASK answer application/sparql-results+json; CONSTRUCT answers application/n-triples.",
+    responses((status = 200, description = "query results", content_type = "application/sparql-results+json"), (status = 400, body = crate::api::ErrorBody)))]
 async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
     match q.get("query") {
         Some(text) => sparql(app, id, text.clone()).await,
@@ -233,6 +275,9 @@ async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>,
     }
 }
 
+#[utoipa::path(post, path = "/horae/{org}/{store}/sparql", tag = "query", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
+    request_body(content = String, description = "the query as the body, or form-encoded query=", content_type = "application/sparql-query"),
+    responses((status = 200, description = "query results", content_type = "application/sparql-results+json"), (status = 400, body = crate::api::ErrorBody)))]
 async fn sparql_post(State(app): State<Shared>, Path(id): Path<(String, String)>, headers: axum::http::HeaderMap, body: String) -> Response {
     let form = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));

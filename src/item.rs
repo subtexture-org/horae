@@ -13,7 +13,7 @@ pub const HORAE: &str = "https://repolex.ai/ontology/horae/";
 
 macro_rules! value_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
-        #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, utoipa::ToSchema)]
         pub enum $name { $(#[serde(rename = $text)] $variant),+ }
         impl $name {
             pub fn as_str(self) -> &'static str { match self { $(Self::$variant => $text),+ } }
@@ -26,7 +26,8 @@ value_enum!(Status { Queued => "queued", Running => "running", Completed => "com
 value_enum!(Step { Compose => "compose", Render => "render", Deliver => "deliver" });
 value_enum!(Origin { Direct => "direct", Conversational => "conversational", Chevron => "chevron", Import => "import" });
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// One queue item, as every route answers it and as its file holds it.
+#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
     pub id: String,
@@ -54,7 +55,11 @@ pub struct QueueItem {
     pub attempts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What the work is made from (see ImagePayload and ClipPayload), plus
+    /// what horaed records as it goes: spool, delivered, comfyJob, renderedOn,
+    /// requestedBy, copiaOrigin.
     #[serde(default)]
+    #[schema(value_type = Object)]
     pub payload: serde_json::Value,
 }
 

@@ -38,9 +38,13 @@ fn refuse(code: StatusCode, error: &str, detail: impl ToString) -> Response {
 /// refused, and are not read (image-path, raw-request, fields). Like the
 /// Python door, each name is taken with dashes or underscores; the render
 /// settings are `render_payload` on the wire.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, utoipa::ToSchema)]
 #[allow(dead_code)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+/// The Python Horae's enqueue body, kebab-case (underscores also taken).
+/// `mode` picks what is required: render_see needs prompt or chevron;
+/// compose_render_see needs conversation-chunk, chevron or compose-text;
+/// see_only needs image-b64 (a PNG, JPEG or WebP, base64). Unknown fields are refused.
 pub struct Body {
     #[serde(default)] origin: String,
     #[serde(default)] mode: String,
@@ -55,18 +59,18 @@ pub struct Body {
     #[serde(default)] prompt: Option<String>,
     #[serde(default, alias = "i2i_source_img")] i2i_source_img: Option<String>,
     #[serde(default)] strength: Option<f64>,
-    #[serde(default, alias = "raw_request")] raw_request: Option<serde_json::Value>,
+    #[serde(default, alias = "raw_request")] #[schema(value_type = Option<Object>)] raw_request: Option<serde_json::Value>,
     #[serde(default, alias = "image_b64")] image_b64: Option<String>,
     #[serde(default, alias = "moment_id")] moment_id: Option<String>,
     #[serde(default, alias = "set_id")] set_id: Option<String>,
     #[serde(default, alias = "shotlist_id")] shotlist_id: Option<String>,
-    #[serde(default)] fields: Option<serde_json::Value>,
+    #[serde(default)] #[schema(value_type = Option<Object>)] fields: Option<serde_json::Value>,
     #[serde(default, alias = "session_id")] session_id: Option<String>,
     #[serde(default, alias = "transcript_line")] transcript_line: Option<String>,
     #[serde(default, alias = "shared_by")] shared_by: Option<String>,
     #[serde(default, alias = "shared_at")] shared_at: Option<String>,
     #[serde(default, alias = "caption_model")] caption_model: Option<String>,
-    #[serde(default, rename = "render_payload", alias = "render-payload")] render_payload: Option<serde_json::Value>,
+    #[serde(default, rename = "render_payload", alias = "render-payload")] #[schema(value_type = Option<Object>)] render_payload: Option<serde_json::Value>,
 }
 
 fn filled(v: &Option<String>) -> Option<&str> {
@@ -149,6 +153,11 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
     obj
 }
 
+#[utoipa::path(post, path = "/horae/{org}/{store}/enqueue", tag = "queue",
+    params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
+    request_body = Body,
+    description = "The Python Horae's request body, so its callers change only the URL. Priority is the door's (a sent one is ignored).",
+    responses((status = 200, body = crate::api::EnqueueAnswer), (status = 400, body = crate::api::EnqueueRefusal), (status = 404, body = crate::api::EnqueueRefusal), (status = 422, body = crate::api::EnqueueRefusal)))]
 pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
     let Some(soul) = find_soul(&app, &org, &store) else {
         return refuse(StatusCode::NOT_FOUND, "enqueue_soul", format!("no store {org}/{store} here (accepting it would file work nobody drains)"));

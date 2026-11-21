@@ -29,6 +29,12 @@ For each soul, inside its own `.horae/` folder (git-ignored):
 - `oxigraph/` — the graph, rebuilt from the files at every start.
 - `spool/` — finished pictures waiting to be handed to pand.
 
+## Interface spec
+
+horaed serves its own Swagger, like pand: browse `http://127.0.0.1:1220/horae/swagger-ui/`,
+or fetch the OpenAPI document at `/horae/api-docs/openapi.json`. It lists every route, what each
+takes (including the image and clip payloads) and what each answers.
+
 ## Routes
 
 The Subtexture Standard's shape, `/{app}/{org}/{store}/...`: org is the soul's
