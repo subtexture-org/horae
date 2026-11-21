@@ -221,7 +221,12 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
 
 /// One pass over every soul: do at most one piece of work. True if it did.
 fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
+    // Deliver first: a finished render reaches Pan at once, even when
+    // renders are waiting behind it (found 2026-11-21: clips sat rendered
+    // for 40 minutes while the render queue drained).
+    for delivering in [true, false] {
     for soul in souls {
+        if !delivering {
         // Render.
         match soul.claim(Process::Image, Step::Render, name) {
             Ok(Some(item)) => {
@@ -258,8 +263,9 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Ok(None) => {}
             Err(e) => eprintln!("horaed: claim failed in {}: {e}", soul.root.display()),
         }
+        }
         // Deliver, only when switched on.
-        if !cfg.deliver {
+        if !delivering || !cfg.deliver {
             continue;
         }
         match soul.claim(Process::Image, Step::Deliver, name) {
@@ -295,6 +301,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Ok(None) => {}
             Err(e) => eprintln!("horaed: claim failed in {}: {e}", soul.root.display()),
         }
+    }
     }
     (false, false)
 }

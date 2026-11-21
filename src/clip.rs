@@ -289,7 +289,10 @@ fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serd
 }
 
 fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
+    // Deliver first, as in the image worker.
+    for delivering in [true, false] {
     for soul in souls {
+        if !delivering {
         match soul.claim(Process::Clip, Step::Render, name) {
             Ok(Some(item)) => {
                 let bounced = match render(cfg, http, &item) {
@@ -318,7 +321,8 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Ok(None) => {}
             Err(e) => eprintln!("horaed: clip claim failed in {}: {e}", soul.root.display()),
         }
-        if !cfg.deliver { continue; }
+        }
+        if !delivering || !cfg.deliver { continue; }
         match soul.claim(Process::Clip, Step::Deliver, name) {
             Ok(Some(item)) => {
                 let path = item.payload.pointer("/spool/0/path").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -363,6 +367,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Ok(None) => {}
             Err(e) => eprintln!("horaed: clip claim failed in {}: {e}", soul.root.display()),
         }
+    }
     }
     (false, false)
 }
