@@ -30,12 +30,11 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 
-/// The settings every clip got from selkie's scripts (her clip spec, section 2).
-const SECONDS: f64 = 12.0;
-const STRENGTH: f64 = 0.8;
-const MEGAPIXELS: f64 = 2.1;
-const SEED: i64 = 216;
-const IMG_COMPRESSION: i64 = 35;
+/// What a clip request must carry, and the only values its picture is made
+/// from. horaed decides none of them: no size from the still, no default
+/// length, seed or strength (goodlux, 2026-11-21: the producer passes the
+/// right parameters; horaed passes them on unchanged).
+pub const REQUIRED: [&str; 8] = ["prompt", "startImage", "width", "height", "seconds", "seed", "strength", "imgCompression"];
 
 fn gen(cfg: &Config, rest: &str) -> String {
     format!("{}/gen/ltx/{rest}", cfg.render_url.trim_end_matches('/'))
@@ -68,36 +67,6 @@ fn urlencode(s: &str) -> String {
     }).collect()
 }
 
-/// Width and height from a PNG's header, when the still is a PNG.
-fn png_size(b: &[u8]) -> Option<(u32, u32)> {
-    (b.len() > 24 && b.starts_with(b"\x89PNG")).then(|| (
-        u32::from_be_bytes(b[16..20].try_into().unwrap()),
-        u32::from_be_bytes(b[20..24].try_into().unwrap()),
-    ))
-}
-
-/// ResolutionSelector's preset nearest the start still's shape: only used
-/// when the still's size cannot be read (it is not a PNG).
-fn aspect(still: &[u8]) -> &'static str {
-    match png_size(still) {
-        Some((w, h)) if w > h => "16:9 (Widescreen)",
-        Some((w, h)) if w == h => "1:1 (Square)",
-        _ => "3:4 (Portrait Standard)",
-    }
-}
-
-/// The clip's own size: the start still's
-/// shape at about MEGAPIXELS, each side a multiple of 64 (so the half-size
-/// first stage stays a multiple of 32). The still is then barely cropped,
-/// where a preset shape (3:4 for a 13:16 still) trims its top and bottom.
-fn size(still: &[u8]) -> Option<(i64, i64)> {
-    let (w, h) = png_size(still)?;
-    let (w, h) = (w as f64, h as f64);
-    let k = (MEGAPIXELS * 1_000_000.0 / (w * h)).sqrt();
-    let side = |x: f64| (((x * k) / 64.0).round() as i64).max(1) * 64;
-    Some((side(w), side(h)))
-}
-
 /// Upload one still to the clip's server; the name ComfyUI stored it under,
 /// and the server (named by Arke on the first upload).
 fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, name: &str, png: Vec<u8>) -> Result<(String, String), Failure> {
@@ -114,28 +83,47 @@ fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, 
     Ok((stored.to_string(), server))
 }
 
-/// The ComfyUI graph for one clip: the template, then the still(s) wired in.
-fn graph(item: &QueueItem, start: &str, shape: &str, size: Option<(i64, i64)>) -> Result<serde_json::Value, Failure> {
-    let p = &item.payload;
-    let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
+/// The request's own values, by name, as the graph takes them. A value the
+/// request lacks is a refusal naming it, never a stand-in.
+fn needed(p: &serde_json::Value) -> Result<(i64, i64, i64, i64, f64, i64), Failure> {
+    let int = |k: &str| p.get(k).and_then(|v| v.as_i64());
     let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
-    let strength = num("strength").unwrap_or(STRENGTH);
+    match (int("width"), int("height"), int("seconds"), int("seed"), num("strength"), int("imgCompression")) {
+        (Some(w), Some(h), Some(sec), Some(seed), Some(st), Some(c)) => Ok((w, h, sec, seed, st, c)),
+        _ => Err(Failure::Refused(missing(p).map(|m| format!("clip request lacks {m}")).unwrap_or_else(|| "clip request values are not numbers".into()))),
+    }
+}
+
+/// The REQUIRED values a clip payload lacks, named; None when it has them all.
+pub fn missing(p: &serde_json::Value) -> Option<String> {
+    let gone: Vec<&str> = REQUIRED.iter().copied().filter(|k| match p.get(*k) {
+        Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+        Some(serde_json::Value::Number(_)) => false,
+        _ => true,
+    }).collect();
+    (!gone.is_empty()).then(|| gone.iter().map(|k| format!("payload.{k}")).collect::<Vec<_>>().join(", "))
+}
+
+/// The ComfyUI graph for one clip: the template with the request's values
+/// set in, and the start still wired to both of LTX's passes. Every size in
+/// the graph is the request's width and height (the first pass at half of
+/// them, as the template does); horaed computes none.
+fn graph(item: &QueueItem, start: &str) -> Result<serde_json::Value, Failure> {
+    let p = &item.payload;
+    let (width, height, seconds, seed, strength, compression) = needed(p)?;
+    let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
     let o = g.as_object_mut().unwrap();
     // The template's prompt-helper branch is off; its nodes do not survive
-    // the conversion, so they go (as run_ltx.py does).
-    for k in ["405:380", "405:393", "405:381", "405:383", "405:382"] { o.remove(k); }
+    // the conversion, so they go (as run_ltx.py does). Its preset-shape node
+    // goes too: the width and height are the request's.
+    for k in ["405:380", "405:393", "405:381", "405:383", "405:382", "409"] { o.remove(k); }
     let set = |g: &mut serde_json::Value, node: &str, key: &str, v: serde_json::Value| { g[node]["inputs"][key] = v; };
     set(&mut g, "405:364", "text", serde_json::json!(["405:376", 0]));
     set(&mut g, "405:376", "value", p["prompt"].clone()); // verbatim
-    set(&mut g, "405:362", "value", serde_json::json!(num("seconds").unwrap_or(SECONDS) as i64));
-    set(&mut g, "409", "megapixels", serde_json::json!(MEGAPIXELS));
-    set(&mut g, "409", "aspect_ratio", serde_json::json!(shape));
-    if let Some((w, h)) = size {
-        // The width and height the whole graph reads, set outright.
-        set(&mut g, "405:372", "value", serde_json::json!(w));
-        set(&mut g, "405:360", "value", serde_json::json!(h));
-    }
-    set(&mut g, "405:339", "noise_seed", serde_json::json!(p.get("seed").and_then(|v| v.as_i64()).unwrap_or(SEED)));
+    set(&mut g, "405:362", "value", serde_json::json!(seconds));
+    set(&mut g, "405:372", "value", serde_json::json!(width));
+    set(&mut g, "405:360", "value", serde_json::json!(height));
+    set(&mut g, "405:339", "noise_seed", serde_json::json!(seed));
     g["75"]["inputs"]["format"] = "auto".into();
     g["75"]["inputs"]["format.codec"] = "auto".into();
     set(&mut g, "75", "filename_prefix", serde_json::json!(format!("video/horae_{}", item.id)));
@@ -143,21 +131,21 @@ fn graph(item: &QueueItem, start: &str, shape: &str, size: Option<(i64, i64)>) -
     let mut node = |k: &str, v: serde_json::Value| { o.insert(k.to_string(), v); };
     let scale = |img: &str, w: serde_json::Value, h: serde_json::Value| serde_json::json!({"class_type": "ImageScale",
         "inputs": {"image": [img, 0], "upscale_method": "lanczos", "width": w, "height": h, "crop": "center"}});
-    let prep = |img: &str| serde_json::json!({"class_type": "LTXVPreprocess", "inputs": {"image": [img, 0], "img_compression": IMG_COMPRESSION}});
+    let prep = |img: &str| serde_json::json!({"class_type": "LTXVPreprocess", "inputs": {"image": [img, 0], "img_compression": compression}});
     let half = (serde_json::json!(["405:353", 1]), serde_json::json!(["405:355", 1]));
-    let full = (serde_json::json!(["409", 0]), serde_json::json!(["409", 1]));
-    // One still: image-to-video in place, at each of the two stages (i2v.py).
-        node("i1", serde_json::json!({"class_type": "LoadImage", "inputs": {"image": start}}));
-        node("i2", scale("i1", half.0, half.1));
-        node("i3", prep("i2"));
-        node("i4", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i3", 0],
-            "latent": ["405:356", 0], "strength": strength, "bypass": false}}));
-        node("i5", scale("i1", full.0, full.1));
-        node("i6", prep("i5"));
-        node("i7", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i6", 0],
-            "latent": ["405:348", 0], "strength": strength, "bypass": false}}));
-        g["405:377"]["inputs"]["video_latent"] = serde_json::json!(["i4", 0]);
-        g["405:340"]["inputs"]["video_latent"] = serde_json::json!(["i7", 0]);
+    let full = (serde_json::json!(["405:372", 0]), serde_json::json!(["405:360", 0]));
+    // One still: image-to-video in place, at each of the two passes (i2v.py).
+    node("i1", serde_json::json!({"class_type": "LoadImage", "inputs": {"image": start}}));
+    node("i2", scale("i1", half.0, half.1));
+    node("i3", prep("i2"));
+    node("i4", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i3", 0],
+        "latent": ["405:356", 0], "strength": strength, "bypass": false}}));
+    node("i5", scale("i1", full.0, full.1));
+    node("i6", prep("i5"));
+    node("i7", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i6", 0],
+        "latent": ["405:348", 0], "strength": strength, "bypass": false}}));
+    g["405:377"]["inputs"]["video_latent"] = serde_json::json!(["i4", 0]);
+    g["405:340"]["inputs"]["video_latent"] = serde_json::json!(["i7", 0]);
     Ok(g)
 }
 
@@ -188,10 +176,8 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
 fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref())?;
-    let shape = aspect(&start_png);
-    let size = size(&start_png);
     let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
-    let g = graph(item, &start, shape, size)?;
+    let g = graph(item, &start)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
     let queued: serde_json::Value = check(resp, "clip queue")?.json().map_err(|e| Failure::Bounce(format!("queue reply unreadable: {e}")))?;
@@ -454,32 +440,34 @@ mod tests {
             related_to_id: vec![], process: Process::Clip, origin: crate::item::Origin::Direct,
             status: Status::Queued, step: Some(Step::Render), priority: 1, claimed_date: None, claimed_by: None,
             attempts: 0, last_error: None,
-            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film"}),
+            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film",
+                "width": 1280, "height": 1664, "seconds": 12, "seed": 216, "strength": 0.8, "imgCompression": 35}),
         }
     }
 
     #[test]
-    fn the_sentence_reaches_the_graph_byte_for_byte() {
-        let g = graph(&clip(), "s.png", "3:4 (Portrait Standard)", None).unwrap();
+    fn the_request_values_reach_the_graph_unchanged() {
+        let g = graph(&clip(), "s.png").unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
+        assert_eq!(g["405:372"]["inputs"]["value"], 1280);
+        assert_eq!(g["405:360"]["inputs"]["value"], 1664);
         assert_eq!(g["405:362"]["inputs"]["value"], 12);
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
         assert_eq!(g["i4"]["inputs"]["strength"], 0.8);
-        assert!(g.get("405:382").is_none());
+        assert_eq!(g["i3"]["inputs"]["img_compression"], 35);
+        // Both passes size the still from the request's width and height.
+        assert_eq!(g["i5"]["inputs"]["width"], serde_json::json!(["405:372", 0]));
+        assert!(g.get("409").is_none() && g.get("405:382").is_none());
     }
 
     #[test]
-    fn a_size_is_set_outright() {
-        let g = graph(&clip(), "s.png", "1:1 (Square)", Some((1280, 1600))).unwrap();
-        assert_eq!(g["405:372"]["inputs"]["value"], 1280);
-        assert_eq!(g["405:360"]["inputs"]["value"], 1600);
-    }
-
-    #[test]
-    fn the_clip_keeps_the_still_shape() {
-        let png = |w: u32, h: u32| { let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(); b.extend_from_slice(&w.to_be_bytes()); b.extend_from_slice(&h.to_be_bytes()); b.push(8); b };
-        assert_eq!(size(&png(1664, 2048)), Some((1280, 1600)));
-        assert_eq!(size(&png(1536, 1536)), Some((1472, 1472)));
+    fn a_missing_value_is_refused_by_name() {
+        let mut item = clip();
+        item.payload.as_object_mut().unwrap().remove("seed");
+        item.payload.as_object_mut().unwrap().remove("width");
+        assert_eq!(missing(&item.payload).as_deref(), Some("payload.width, payload.seed"));
+        assert!(graph(&item, "s.png").is_err());
+        assert_eq!(missing(&clip().payload), None);
     }
 
     #[test]

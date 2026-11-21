@@ -51,3 +51,38 @@ soul's `.horae/files/` (temp file, then rename). horaed takes it within 2 second
 An image item: `{"process": "image", "origin": "direct", "payload": {"prompt": "..."}}`.
 
 The vocabulary is `ontology/horae.ttl`.
+
+## What a clip request carries
+
+horaed makes a clip from the request's values and nothing else. It does not
+resize, crop or measure the start still, and it fills in no value of its own:
+a request missing any field below is refused at the door, naming the field.
+The producer (coquette or any other client) decides every one of them.
+
+POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
+
+| Field | Type | What it is |
+|---|---|---|
+| `prompt` | text | The motion prompt, sent to LTX verbatim. |
+| `startImage` | text | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. Send it at the clip's width and height; horaed uploads it unchanged. |
+| `width` | integer | Clip width in pixels. LTX's first pass runs at half of it, so make it a multiple of 64. |
+| `height` | integer | Clip height in pixels, the same rule. |
+| `seconds` | integer | Clip length. |
+| `seed` | integer | The noise seed. |
+| `strength` | number | How strongly the still holds the clip, 0 to 1 (LTX's image-to-video strength). |
+| `imgCompression` | integer | LTX's still preprocessing compression (`LTXVPreprocess` img_compression). |
+| `setId` | text, optional | The Pan VideoSet the clip joins. |
+
+Example:
+
+```json
+{"process": "clip", "payload": {
+  "prompt": "She turns toward the window. The camera is fixed.",
+  "startImage": "<pan/Image/gtoquhei>",
+  "width": 1280, "height": 1664, "seconds": 12,
+  "seed": 216, "strength": 0.8, "imgCompression": 35,
+  "setId": "my-film"}}
+```
+
+The values in the example are the ones Selkie's scripts used; they are an
+example, not defaults.
