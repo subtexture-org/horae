@@ -148,12 +148,61 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
         }
         _ => submit(cfg, http, soul, item)?,
     };
-    let got = wait(cfg, http, &server, &pid);
+    let got = wait(cfg, http, soul, &item.id, &server, &pid);
     if got.is_err() {
         // Whatever happened, that job is finished with; a retry starts afresh.
         let _ = soul.update(&item.id, |i| { if let Some(o) = i.payload.as_object_mut() { o.remove("comfyJob"); } Ok(()) });
     }
     got.map(|bytes| (bytes, server))
+}
+
+/// Record a file horaed put on (or made on) a clip server, so it can be
+/// deleted there once Pan has the clip. Kept in payload.comfyFiles.
+fn note_file(soul: &Soul, id: &str, server: &str, filename: &str, subfolder: &str, kind: &str) {
+    let entry = serde_json::json!({"server": server, "filename": filename, "subfolder": subfolder, "type": kind});
+    let r = soul.update(id, |i| {
+        let list = i.payload.as_object_mut().map(|o| o.entry("comfyFiles").or_insert_with(|| serde_json::json!([])));
+        if let Some(serde_json::Value::Array(a)) = list { if !a.contains(&entry) { a.push(entry.clone()); } }
+        Ok(())
+    });
+    if let Err(e) = r { eprintln!("horaed: {id}: clip server file not recorded: {e}"); }
+}
+
+/// Delete, on their clip servers, the files this clip left there: the
+/// uploaded still and the finished video. Called only once Pan has the clip
+/// (goodlux, 2026-11-21: horaed knows it landed, so horaed cleans up). Best
+/// effort: a 404 means already gone; a server without the delete route yet,
+/// or any other trouble, is logged and the file stays listed, never failing
+/// the delivery. What is deleted is marked `"deleted": true`.
+fn clean(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str) {
+    let Some(item) = soul.get(item_id) else { return };
+    let files = item.payload.get("comfyFiles").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut done = Vec::new();
+    for f in &files {
+        if f.get("deleted").and_then(|v| v.as_bool()) == Some(true) { continue; }
+        let server = f["server"].as_str().unwrap_or_default();
+        let body = serde_json::json!({"filename": f["filename"], "subfolder": f["subfolder"], "type": f["type"]});
+        match http.post(gen(cfg, &format!("on/{server}/delete_file"))).json(&body).timeout(FETCH_TIMEOUT).send() {
+            Ok(r) if r.status().is_success() => done.push(f.clone()),
+            Ok(r) => {
+                // The route's own 404 (no such file: already gone) answers
+                // JSON; a server without the route yet answers ComfyUI's
+                // plain-text 404, and its file is still there.
+                let code = r.status();
+                let ours = code.as_u16() == 404 && r.json::<serde_json::Value>().is_ok();
+                if ours { done.push(f.clone()) } else { eprintln!("horaed: {item_id}: delete {} on {server}: {code} (left there)", f["filename"]) }
+            }
+            Err(e) => eprintln!("horaed: {item_id}: delete {} on {server}: {e} (left there)", f["filename"]),
+        }
+    }
+    if done.is_empty() { return; }
+    let _ = soul.update(item_id, |i| {
+        if let Some(serde_json::Value::Array(a)) = i.payload.get_mut("comfyFiles") {
+            for e in a.iter_mut() { if done.contains(e) { e["deleted"] = true.into(); } }
+        }
+        Ok(())
+    });
+    eprintln!("horaed: {item_id}: deleted {} file(s) from the clip server", done.len());
 }
 
 /// Upload the start still and queue the graph; the server and prompt id.
@@ -163,6 +212,7 @@ fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
     let (w, h) = dimensions(&start_png)?;
     let ratio = nearest(w, h).1;
     let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
+    note_file(soul, &item.id, &server, &start, "", "input");
     let g = graph(item, &start, ratio)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
@@ -189,7 +239,7 @@ fn place(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str
 
 /// Wait for one job and fetch its MP4. The time limit counts only while the
 /// job is rendering, not while it waits its turn behind another clip.
-fn wait(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str) -> Result<Vec<u8>, Failure> {
+fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str, server: &str, pid: &str) -> Result<Vec<u8>, Failure> {
     let limit = Duration::from_secs(cfg.clip_timeout_secs);
     let mut began = Instant::now();
     let mut gone = 0;
@@ -235,7 +285,9 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str)
             .filter_map(move |k| o.get(k).and_then(|v| v.as_array()).cloned())).flatten()
             .find(|f| f.get("filename").and_then(|n| n.as_str()).is_some_and(|n| n.ends_with(".mp4")))
             .ok_or_else(|| Failure::Refused(format!("the renderer returned no video ({server})")))?;
-        let q = [("filename", file["filename"].as_str().unwrap_or_default()), ("subfolder", file["subfolder"].as_str().unwrap_or_default()), ("type", "output")];
+        let (name, sub) = (file["filename"].as_str().unwrap_or_default(), file["subfolder"].as_str().unwrap_or_default());
+        note_file(soul, item_id, server, name, sub, "output");
+        let q = [("filename", name), ("subfolder", sub), ("type", "output")];
         let resp = http.get(gen(cfg, &format!("on/{server}/view"))).query(&q).timeout(Duration::from_secs(300)).send().map_err(classify)?;
         let bytes = check(resp, "clip fetch")?.bytes().map_err(|e| Failure::Bounce(format!("clip fetch: {e}")))?;
         if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
@@ -374,6 +426,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                         if r.is_ok() {
                             let _ = std::fs::remove_file(&path);
                             eprintln!("horaed: {} clip completed: {id}", item.id);
+                            clean(cfg, http, soul, &item.id);
                         }
                     }
                 }
