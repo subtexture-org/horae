@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 /// clip horaed sets four inputs and nothing else: 405:376 the prompt, i1 the
 /// uploaded still, 405:339 the seed, 409 the aspect ratio. The workflow sizes
 /// and centre-crops the still itself in both stages, so it is uploaded as it is.
-const WORKFLOW: &str = include_str!("../workflows/ltx25_i2v_api.json");
+const WORKFLOW: &str = include_str!("../workflows/image-to-video.json");
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
@@ -283,6 +283,19 @@ fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serd
     Ok(())
 }
 
+/// Link the start still to the clip made from it: relatedToId
+/// <pan/Video/{id}> on the still's Pan record, added beside its other links
+/// (goodlux, 2026-11-21: the clip names its still, and now the still names
+/// its clip). Setting it again is harmless, so a retried delivery is safe.
+fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
+    let Some(still) = text(p, "startImage") else { return Ok(()) };
+    let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(still)));
+    let link = format!("<pan/Video/{}>", still_id(video));
+    let resp = as_caller(token, "still link", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"relatedToId": link})))?;
+    check(resp, "still link")?;
+    Ok(())
+}
+
 /// Render one clip, if one is waiting. Never delivers: a slow or stuck pand
 /// must not stop the clip servers (goodlux, 2026-11-21).
 fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
@@ -340,10 +353,12 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                 };
                 // pand reads no request record from an MP4 and refuses
                 // pan:renderPrompt in a producer's XMP, so the prompt is set on
-                // the delivered record. A failure bounces; the next pass finds
-                // the clip already in pand and sets it again.
+                // the delivered record, and the still is linked to the clip.
+                // A failure bounces; the next pass finds the clip already in
+                // pand and sets both again.
                 let result = result.and_then(|(id, refused)| {
                     set_prompt(cfg, http, &id, &item.payload, token.as_deref())?;
+                    link_still(cfg, http, &id, &item.payload, token.as_deref())?;
                     Ok((id, refused))
                 });
                 match result {

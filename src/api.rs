@@ -121,7 +121,7 @@ pub struct ImagePayload {
 
 /// `payload` of a new item with `"process": "clip"`. Send the start still's
 /// Pan id, not a picture. horaed reads the still from Pan, uploads it as it is,
-/// and posts the workflow in workflows/ltx25_i2v_api.json with four inputs
+/// and posts the workflow in workflows/image-to-video.json with four inputs
 /// set: the prompt, the still, the seed, and the LTX ratio nearest the still
 /// (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9). The workflow sizes and
 /// centre-crops the still in both stages and holds everything else (12 s,

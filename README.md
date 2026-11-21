@@ -62,7 +62,7 @@ The vocabulary is `ontology/horae.ttl`.
 
 A clip request names its start still by Pan id; it does not carry a picture.
 horaed reads the still from Pan, uploads it to the clip server as it is, and
-posts the image-to-video workflow `workflows/ltx25_i2v_api.json` (ComfyUI API
+posts the image-to-video workflow `workflows/image-to-video.json` (ComfyUI API
 format) with four inputs set and nothing else changed:
 
 | Node | Input | Set to |
@@ -74,7 +74,12 @@ format) with four inputs set and nothing else changed:
 
 The workflow sizes and centre-crops the still itself, in both of its stages,
 and holds every other value (12 seconds, 2.1 megapixels, strength 0.8,
-img_compression 35, 24 fps). Workflow files live in `workflows/`.
+img_compression 35, 24 fps). Workflow files live in `workflows/`, one
+standard file per kind of work, named for what it does.
+
+When the clip is in Pan, horaed sets its `renderPrompt`, and adds
+`relatedToId <pan/Video/{clip}>` to the start still, so the still names the
+clips made from it as the clip names its still.
 
 POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 
