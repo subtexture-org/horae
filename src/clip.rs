@@ -34,7 +34,21 @@ const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C
 /// from. horaed decides none of them: no size from the still, no default
 /// length, seed or strength (goodlux, 2026-11-21: the producer passes the
 /// right parameters; horaed passes them on unchanged).
-pub const REQUIRED: [&str; 8] = ["prompt", "startImage", "width", "height", "seconds", "seed", "strength", "imgCompression"];
+pub const REQUIRED: [&str; 8] = ["prompt", "startImage", "aspectRatio", "megapixels", "seconds", "seed", "strength", "imgCompression"];
+
+/// The aspect ratios LTX's workflow sizes correctly: exactly the options of
+/// its ResolutionSelector node (ComfyUI comfy_extras.nodes_resolution, read
+/// from the clip server's object_info 2026-11-21). A request names one by its
+/// ratio ("3:4"); any other ratio is refused (goodlux, 2026-11-21).
+pub const RATIOS: [(&str, &str); 8] = [
+    ("1:1", "1:1 (Square)"), ("2:3", "2:3 (Portrait Photo)"), ("3:2", "3:2 (Photo)"),
+    ("3:4", "3:4 (Portrait Standard)"), ("4:3", "4:3 (Standard)"),
+    ("9:16", "9:16 (Portrait Widescreen)"), ("16:9", "16:9 (Widescreen)"), ("21:9", "21:9 (Ultrawide)"),
+];
+
+fn ratio_option(r: &str) -> Option<&'static str> {
+    RATIOS.iter().find(|(k, _)| *k == r.trim()).map(|(_, v)| *v)
+}
 
 fn gen(cfg: &Config, rest: &str) -> String {
     format!("{}/gen/ltx/{rest}", cfg.render_url.trim_end_matches('/'))
@@ -85,12 +99,14 @@ fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, 
 
 /// The request's own values, by name, as the graph takes them. A value the
 /// request lacks is a refusal naming it, never a stand-in.
-fn needed(p: &serde_json::Value) -> Result<(i64, i64, i64, i64, f64, i64), Failure> {
+fn needed(p: &serde_json::Value) -> Result<(&'static str, f64, i64, i64, f64, i64), Failure> {
+    if let Some(m) = missing(p) { return Err(Failure::Refused(format!("clip request lacks {m}"))); }
     let int = |k: &str| p.get(k).and_then(|v| v.as_i64());
     let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
-    match (int("width"), int("height"), int("seconds"), int("seed"), num("strength"), int("imgCompression")) {
-        (Some(w), Some(h), Some(sec), Some(seed), Some(st), Some(c)) => Ok((w, h, sec, seed, st, c)),
-        _ => Err(Failure::Refused(missing(p).map(|m| format!("clip request lacks {m}")).unwrap_or_else(|| "clip request values are not numbers".into()))),
+    let ratio = p.get("aspectRatio").and_then(|v| v.as_str()).and_then(ratio_option);
+    match (ratio, num("megapixels"), int("seconds"), int("seed"), num("strength"), int("imgCompression")) {
+        (Some(r), Some(mp), Some(sec), Some(seed), Some(st), Some(c)) => Ok((r, mp, sec, seed, st, c)),
+        _ => Err(Failure::Refused("clip request values are the wrong kind (see README, What a clip request carries)".into())),
     }
 }
 
@@ -101,28 +117,33 @@ pub fn missing(p: &serde_json::Value) -> Option<String> {
         Some(serde_json::Value::Number(_)) => false,
         _ => true,
     }).collect();
-    (!gone.is_empty()).then(|| gone.iter().map(|k| format!("payload.{k}")).collect::<Vec<_>>().join(", "))
+    if !gone.is_empty() {
+        return Some(gone.iter().map(|k| format!("payload.{k}")).collect::<Vec<_>>().join(", "));
+    }
+    let r = p.get("aspectRatio").and_then(|v| v.as_str()).unwrap_or_default();
+    ratio_option(r).is_none().then(|| format!(
+        "payload.aspectRatio as one of {} (got {r:?})", RATIOS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")))
 }
 
 /// The ComfyUI graph for one clip: the template with the request's values
-/// set in, and the start still wired to both of LTX's passes. Every size in
-/// the graph is the request's width and height (the first pass at half of
-/// them, as the template does); horaed computes none.
+/// set in, and the start still wired to both of LTX's passes. The size is the
+/// template's ResolutionSelector's, from the request's ratio and megapixels;
+/// both passes read it (the first at half, as the template does). horaed
+/// computes none.
 fn graph(item: &QueueItem, start: &str) -> Result<serde_json::Value, Failure> {
     let p = &item.payload;
-    let (width, height, seconds, seed, strength, compression) = needed(p)?;
+    let (ratio, megapixels, seconds, seed, strength, compression) = needed(p)?;
     let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
     let o = g.as_object_mut().unwrap();
     // The template's prompt-helper branch is off; its nodes do not survive
-    // the conversion, so they go (as run_ltx.py does). Its preset-shape node
-    // goes too: the width and height are the request's.
-    for k in ["405:380", "405:393", "405:381", "405:383", "405:382", "409"] { o.remove(k); }
+    // the conversion, so they go (as run_ltx.py does).
+    for k in ["405:380", "405:393", "405:381", "405:383", "405:382"] { o.remove(k); }
     let set = |g: &mut serde_json::Value, node: &str, key: &str, v: serde_json::Value| { g[node]["inputs"][key] = v; };
     set(&mut g, "405:364", "text", serde_json::json!(["405:376", 0]));
     set(&mut g, "405:376", "value", p["prompt"].clone()); // verbatim
     set(&mut g, "405:362", "value", serde_json::json!(seconds));
-    set(&mut g, "405:372", "value", serde_json::json!(width));
-    set(&mut g, "405:360", "value", serde_json::json!(height));
+    set(&mut g, "409", "aspect_ratio", serde_json::json!(ratio));
+    set(&mut g, "409", "megapixels", serde_json::json!(megapixels));
     set(&mut g, "405:339", "noise_seed", serde_json::json!(seed));
     g["75"]["inputs"]["format"] = "auto".into();
     g["75"]["inputs"]["format.codec"] = "auto".into();
@@ -441,7 +462,7 @@ mod tests {
             status: Status::Queued, step: Some(Step::Render), priority: 1, claimed_date: None, claimed_by: None,
             attempts: 0, last_error: None,
             payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film",
-                "width": 1280, "height": 1664, "seconds": 12, "seed": 216, "strength": 0.8, "imgCompression": 35}),
+                "aspectRatio": "3:4", "megapixels": 2.1, "seconds": 12, "seed": 216, "strength": 0.8, "imgCompression": 35}),
         }
     }
 
@@ -449,25 +470,35 @@ mod tests {
     fn the_request_values_reach_the_graph_unchanged() {
         let g = graph(&clip(), "s.png").unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
-        assert_eq!(g["405:372"]["inputs"]["value"], 1280);
-        assert_eq!(g["405:360"]["inputs"]["value"], 1664);
+        assert_eq!(g["409"]["inputs"]["aspect_ratio"], "3:4 (Portrait Standard)");
+        assert_eq!(g["409"]["inputs"]["megapixels"], 2.1);
+        assert_eq!(g["405:372"]["inputs"]["value"], serde_json::json!(["409", 0]));
         assert_eq!(g["405:362"]["inputs"]["value"], 12);
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
         assert_eq!(g["i4"]["inputs"]["strength"], 0.8);
         assert_eq!(g["i3"]["inputs"]["img_compression"], 35);
-        // Both passes size the still from the request's width and height.
+        // Both passes size the still from the selector's width and height.
         assert_eq!(g["i5"]["inputs"]["width"], serde_json::json!(["405:372", 0]));
-        assert!(g.get("409").is_none() && g.get("405:382").is_none());
+        assert!(g.get("405:382").is_none());
     }
 
     #[test]
     fn a_missing_value_is_refused_by_name() {
         let mut item = clip();
         item.payload.as_object_mut().unwrap().remove("seed");
-        item.payload.as_object_mut().unwrap().remove("width");
-        assert_eq!(missing(&item.payload).as_deref(), Some("payload.width, payload.seed"));
+        item.payload.as_object_mut().unwrap().remove("megapixels");
+        assert_eq!(missing(&item.payload).as_deref(), Some("payload.megapixels, payload.seed"));
         assert!(graph(&item, "s.png").is_err());
         assert_eq!(missing(&clip().payload), None);
+    }
+
+    #[test]
+    fn only_ltx_ratios_are_taken() {
+        let mut item = clip();
+        item.payload["aspectRatio"] = "5:4".into();
+        assert!(missing(&item.payload).unwrap().contains("aspectRatio as one of 1:1, 2:3"));
+        item.payload["aspectRatio"] = "16:9".into();
+        assert_eq!(missing(&item.payload), None);
     }
 
     #[test]

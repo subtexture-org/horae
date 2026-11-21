@@ -64,9 +64,9 @@ POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 | Field | Type | What it is |
 |---|---|---|
 | `prompt` | text | The motion prompt, sent to LTX verbatim. |
-| `startImage` | text | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. Send it at the clip's width and height; horaed uploads it unchanged. |
-| `width` | integer | Clip width in pixels. LTX's first pass runs at half of it, so make it a multiple of 64. |
-| `height` | integer | Clip height in pixels, the same rule. |
+| `startImage` | text | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. horaed uploads it unchanged; send a still in the clip's ratio, since LTX's workflow centre-crops anything else to it. |
+| `aspectRatio` | text | One of the ratios LTX's workflow sizes correctly: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9`. Anything else is refused. |
+| `megapixels` | number | The clip's size. The workflow's ResolutionSelector turns ratio and megapixels into width and height. |
 | `seconds` | integer | Clip length. |
 | `seed` | integer | The noise seed. |
 | `strength` | number | How strongly the still holds the clip, 0 to 1 (LTX's image-to-video strength). |
@@ -79,7 +79,7 @@ Example:
 {"process": "clip", "payload": {
   "prompt": "She turns toward the window. The camera is fixed.",
   "startImage": "<pan/Image/gtoquhei>",
-  "width": 1280, "height": 1664, "seconds": 12,
+  "aspectRatio": "3:4", "megapixels": 2.1, "seconds": 12,
   "seed": 216, "strength": 0.8, "imgCompression": 35,
   "setId": "my-film"}}
 ```
