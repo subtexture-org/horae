@@ -69,7 +69,7 @@ format) with four inputs set and nothing else changed:
 |---|---|---|
 | `405:376` | `value` | the request's prompt, verbatim |
 | `i1` | `image` | the uploaded still's name |
-| `405:339` | `noise_seed` | the request's seed, 216 when none is sent |
+| `405:339` | `noise_seed` | the request's seed, 42 when none is sent |
 | `409` | `aspect_ratio` | the LTX ratio nearest the still's shape (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9) |
 
 The workflow sizes and centre-crops the still itself, in both of its stages,
@@ -82,13 +82,13 @@ POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 |---|---|---|
 | `prompt` | text, required | The motion prompt, sent to LTX verbatim. |
 | `startImage` | text, required | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. |
-| `seed` | integer, optional | The noise seed; 216 when not sent. |
+| `seed` | integer, optional | The noise seed; 42 when not sent. |
 | `setId` | text, optional | The Pan VideoSet the clip joins. |
 
 ```json
 {"process": "clip", "payload": {
   "prompt": "She turns toward the window. The camera is fixed.",
-  "startImage": "<pan/Image/gtoquhei>", "seed": 216, "setId": "my-film"}}
+  "startImage": "<pan/Image/gtoquhei>", "seed": 42, "setId": "my-film"}}
 ```
 
 The full interface is in horaed's Swagger (see Interface spec).

@@ -136,8 +136,8 @@ pub struct ClipPayload {
     /// The start still in Pan: a bare id or `<pan/Image/{id}>`.
     #[schema(example = "<pan/Image/gtoquhei>")]
     pub start_image: String,
-    /// The noise seed; 216 when not sent.
-    #[schema(example = 216)]
+    /// The noise seed; 42 when not sent.
+    #[schema(example = 42)]
     pub seed: Option<i64>,
     /// The Pan VideoSet the clip joins.
     #[schema(example = "my-film")]

@@ -39,7 +39,7 @@ const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C
 pub const REQUIRED: [&str; 2] = ["prompt", "startImage"];
 
 /// The seed when a request sends none.
-const SEED: i64 = 216;
+const SEED: i64 = 42;
 
 /// The aspect ratios LTX's workflow sizes correctly: exactly the options of
 /// its ResolutionSelector node (ComfyUI comfy_extras.nodes_resolution, read
@@ -436,11 +436,11 @@ mod tests {
         let mut w: serde_json::Value = serde_json::from_str(WORKFLOW).unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
         assert_eq!(g["i1"]["inputs"]["image"], "s.png");
-        assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
+        assert_eq!(g["405:339"]["inputs"]["noise_seed"], 42);
         assert_eq!(g["409"]["inputs"]["aspect_ratio"], "1:1 (Square)");
         w["405:376"]["inputs"]["value"] = g["405:376"]["inputs"]["value"].clone();
         w["i1"]["inputs"]["image"] = "s.png".into();
-        w["405:339"]["inputs"]["noise_seed"] = 216.into();
+        w["405:339"]["inputs"]["noise_seed"] = 42.into();
         w["409"]["inputs"]["aspect_ratio"] = "1:1 (Square)".into();
         assert_eq!(g, w, "anything else differs from the workflow file");
         let mut item = clip();
