@@ -162,7 +162,30 @@ fn graph(item: &QueueItem, start: &str, shape: &str, size: Option<(i64, i64)>) -
 }
 
 /// Render one clip; the MP4 bytes and the server that made it.
-fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> Result<(Vec<u8>, String), Failure> {
+///
+/// Once ComfyUI takes the job, its server and prompt id are written to the
+/// item (`payload.comfyJob`), so a horaed restart picks the job up where it
+/// is instead of sending it again: a clip is never rendered twice.
+fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(Vec<u8>, String), Failure> {
+    let p = &item.payload;
+    let job = |k: &str| p.pointer(&format!("/comfyJob/{k}")).and_then(|v| v.as_str());
+    let (server, pid): (String, String) = match (job("server"), job("promptId")) {
+        (Some(s), Some(id)) => {
+            eprintln!("horaed: {} clip already on {s} as {id}, waiting for it", item.id);
+            (s.to_string(), id.to_string())
+        }
+        _ => submit(cfg, http, soul, item)?,
+    };
+    let got = wait(cfg, http, &server, &pid);
+    if got.is_err() {
+        // Whatever happened, that job is finished with; a retry starts afresh.
+        let _ = soul.update(&item.id, |i| { if let Some(o) = i.payload.as_object_mut() { o.remove("comfyJob"); } Ok(()) });
+    }
+    got.map(|bytes| (bytes, server))
+}
+
+/// Upload the start still and queue the graph; the server and prompt id.
+fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default())?;
     let shape = aspect(&start_png);
@@ -176,14 +199,30 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> R
         .ok_or_else(|| Failure::Refused(format!("ComfyUI did not queue the clip: {}", queued.to_string().chars().take(600).collect::<String>())))?
         .to_string();
     eprintln!("horaed: {} clip queued on {server} as {pid}", item.id);
+    let job = serde_json::json!({"server": server, "promptId": pid});
+    if let Err(e) = soul.update(&item.id, |i| { i.payload["comfyJob"] = job.clone(); Ok(()) }) {
+        eprintln!("horaed: {}: clip job not recorded: {e}", item.id);
+    }
+    Ok((server, pid))
+}
+
+/// Where a job stands in ComfyUI's queue.
+enum Place { Running, Waiting, Gone }
+
+fn place(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str) -> Option<Place> {
+    let q: serde_json::Value = http.get(gen(cfg, &format!("on/{server}/queue"))).timeout(FETCH_TIMEOUT).send().ok()?.json().ok()?;
+    let has = |k: &str| q.get(k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.get(1).and_then(|v| v.as_str()) == Some(pid)));
+    Some(if has("queue_running") { Place::Running } else if has("queue_pending") { Place::Waiting } else { Place::Gone })
+}
+
+/// Wait for one job and fetch its MP4. The time limit counts only while the
+/// job is rendering, not while it waits its turn behind another clip.
+fn wait(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str) -> Result<Vec<u8>, Failure> {
     let limit = Duration::from_secs(cfg.clip_timeout_secs);
-    let began = Instant::now();
+    let mut began = Instant::now();
+    let mut gone = 0;
     loop {
         std::thread::sleep(POLL);
-        if began.elapsed() > limit {
-            let _ = http.post(gen(cfg, &format!("on/{server}/interrupt"))).timeout(FETCH_TIMEOUT).send();
-            return Err(Failure::Refused(format!("timed out after {} seconds on {server}", limit.as_secs())));
-        }
         let resp = match http.get(gen(cfg, &format!("on/{server}/history/{pid}"))).timeout(FETCH_TIMEOUT).send() {
             Ok(r) => r,
             Err(_) => continue, // a missed poll is not a failure; the time limit still holds
@@ -193,7 +232,26 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> R
             return Err(Failure::Bounce(format!("{server} stopped answering while rendering")));
         }
         let Ok(h) = resp.json::<serde_json::Value>() else { continue };
-        let Some(job) = h.get(&pid) else { continue }; // {} until it finishes
+        let Some(job) = h.get(pid) else {
+            // {} until it finishes, and for ever for a job the server lost.
+            match place(cfg, http, server, pid) {
+                Some(Place::Waiting) => { began = Instant::now(); gone = 0; }
+                Some(Place::Running) => gone = 0,
+                Some(Place::Gone) => {
+                    gone += 1; // twice, in case it finished between the two asks
+                    if gone >= 2 { return Err(Failure::Bounce(format!("{server} no longer has job {pid}"))); }
+                }
+                None => {}
+            }
+            if began.elapsed() > limit {
+                let _ = http.post(gen(cfg, &format!("on/{server}/interrupt"))).json(&serde_json::json!({"prompt_id": pid}))
+                    .timeout(FETCH_TIMEOUT).send();
+                let _ = http.post(gen(cfg, &format!("on/{server}/queue"))).json(&serde_json::json!({"delete": [pid]}))
+                    .timeout(FETCH_TIMEOUT).send();
+                return Err(Failure::Refused(format!("timed out after {} seconds rendering on {server}", limit.as_secs())));
+            }
+            continue;
+        };
         for m in job.pointer("/status/messages").and_then(|m| m.as_array()).into_iter().flatten() {
             if let Some(kind @ ("execution_error" | "execution_interrupted")) = m.get(0).and_then(|k| k.as_str()) {
                 let detail = m.get(1).and_then(|d| d.get("exception_message")).and_then(|v| v.as_str()).unwrap_or("");
@@ -211,7 +269,7 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> R
         if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
             return Err(Failure::Refused(format!("{server} returned a file that is not an MP4")));
         }
-        return Ok((bytes.to_vec(), server));
+        return Ok(bytes.to_vec());
     }
 }
 
@@ -259,14 +317,13 @@ fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serd
     Ok(())
 }
 
-fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
-    // Deliver first, as in the image worker.
-    for delivering in [true, false] {
+/// Render one clip, if one is waiting. Never delivers: a slow or stuck pand
+/// must not stop the clip servers (goodlux, 2026-11-21).
+fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
     for soul in souls {
-        if !delivering {
         match soul.claim(Process::Clip, Step::Render, name) {
             Ok(Some(item)) => {
-                let bounced = match render(cfg, http, &item) {
+                let bounced = match render(cfg, http, soul, &item) {
                     Ok((mp4, server)) => {
                         let path = soul.spool.join(format!("{}.mp4", item.id));
                         if let Err(e) = std::fs::write(&path, &mp4) {
@@ -275,6 +332,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                         let r = soul.update(&item.id, |i| {
                             i.payload["spool"] = serde_json::json!([{ "path": path.display().to_string(), "spooledDate": crate::copia::pan_date(&now()) }]);
                             i.payload["renderedOn"] = server.clone().into();
+                            if let Some(o) = i.payload.as_object_mut() { o.remove("comfyJob"); }
                             i.last_error = None;
                             i.moved(Status::Queued, Some(Step::Deliver));
                             Ok(())
@@ -292,8 +350,13 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Ok(None) => {}
             Err(e) => eprintln!("horaed: clip claim failed in {}: {e}", soul.root.display()),
         }
-        }
-        if !delivering || !cfg.deliver { continue; }
+    }
+    (false, false)
+}
+
+/// Deliver one finished clip, if one is waiting. Runs on its own thread.
+fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
+    for soul in souls {
         match soul.claim(Process::Clip, Step::Deliver, name) {
             Ok(Some(item)) => {
                 let path = item.payload.pointer("/spool/0/path").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -339,18 +402,47 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Err(e) => eprintln!("horaed: clip claim failed in {}: {e}", soul.root.display()),
         }
     }
-    }
     (false, false)
 }
 
+/// How many clips to have on the clip servers at once: two per server that
+/// answers, one rendering and one waiting behind it, so a server goes
+/// straight from one clip to the next. Asked of Iris at most every 30 s.
+fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, n)) = *seen { if at.elapsed() < Duration::from_secs(30) { return n; } }
+    let up = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
+        .and_then(|r| r.json::<serde_json::Value>().ok())
+        .and_then(|v| v.get("servers").and_then(|s| s.as_object()).map(|s| s.values().filter(|x| x["up"] == true).count()))
+        .unwrap_or(1);
+    let n = (2 * up).max(1);
+    *seen = Some((Instant::now(), n));
+    n
+}
+
+/// Clip threads: one that only delivers, and up to `clip_workers` that only
+/// render, as many of them working as `slots` allows.
 pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
+    if cfg.deliver {
+        let (cfg, souls) = (cfg.clone(), souls.clone());
+        std::thread::spawn(move || {
+            let http = reqwest::blocking::Client::new();
+            loop {
+                let (worked, bounced) = deliver_pass(&cfg, &http, &souls, "clip/deliver");
+                if bounced { std::thread::sleep(BACKOFF); } else if !worked { std::thread::sleep(IDLE); }
+            }
+        });
+    }
     for n in 0..cfg.clip_workers.max(1) {
         let (cfg, souls) = (cfg.clone(), souls.clone());
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             let name = format!("clip/{}", n + 1);
             loop {
-                let (worked, bounced) = pass(&cfg, &http, &souls, &name);
+                if n >= slots(&cfg, &http) { std::thread::sleep(IDLE); continue; }
+                let (worked, bounced) = render_pass(&cfg, &http, &souls, &name);
                 if bounced { std::thread::sleep(BACKOFF.max(Duration::from_secs(15))); } else if !worked { std::thread::sleep(IDLE); }
             }
         });

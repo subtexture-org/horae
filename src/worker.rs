@@ -219,12 +219,10 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
     bounce
 }
 
-/// One pass over every soul: do at most one piece of work. True if it did.
-fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
-    // Deliver first: a finished render reaches Pan at once, even when
-    // renders are waiting behind it (found 2026-11-21: clips sat rendered
-    // for 40 minutes while the render queue drained).
-    for delivering in [true, false] {
+/// One pass over every soul: at most one render, or (`delivering`) at most
+/// one delivery. Rendering and delivering run on separate threads, so a slow
+/// or stuck pand never stops the renders (goodlux, 2026-11-21).
+fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool) -> (bool, bool) {
     for soul in souls {
         if !delivering {
         // Render.
@@ -302,7 +300,6 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
             Err(e) => eprintln!("horaed: claim failed in {}: {e}", soul.root.display()),
         }
     }
-    }
     (false, false)
 }
 
@@ -318,14 +315,16 @@ pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
         }
         std::thread::sleep(IDLE);
     });
-    for n in 0..cfg.image_workers.max(1) {
+    // One thread delivers; image_workers threads render.
+    let workers = (0..cfg.image_workers.max(1)).map(|n| (format!("image/{}", n + 1), false));
+    let deliverer = cfg.deliver.then(|| ("image/deliver".to_string(), true));
+    for (name, delivering) in workers.chain(deliverer) {
         let cfg = cfg.clone();
         let souls = souls.clone();
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
-            let name = format!("image/{}", n + 1);
             loop {
-                let (worked, bounced) = pass(&cfg, &http, &souls, &name);
+                let (worked, bounced) = pass(&cfg, &http, &souls, &name, delivering);
                 if bounced {
                     std::thread::sleep(BACKOFF);
                 } else if !worked {

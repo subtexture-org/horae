@@ -18,8 +18,9 @@ pub struct Config {
     pub max_attempts: u32,
     /// How many renders run at once.
     pub image_workers: usize,
-    /// How many clips render at once (their own threads: clips and pictures
-    /// never wait on each other).
+    /// The most clips on the clip servers at once (their own threads: clips
+    /// and pictures never wait on each other). Within it, two per server that
+    /// answers: one rendering and one waiting behind it.
     pub clip_workers: usize,
     /// Seconds a clip may take on the renderer before it is interrupted and
     /// counts one failed attempt.
@@ -42,7 +43,7 @@ impl Default for Config {
             deliver: false,
             max_attempts: 3,
             image_workers: 1,
-            clip_workers: 1,
+            clip_workers: 8,
             clip_timeout_secs: 600,
             identity: "subtexture".into(),
             syrinx_url: "http://127.0.0.1:7405".into(),
