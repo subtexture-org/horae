@@ -211,9 +211,44 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
         eprintln!("horaed: {} Moment {} already in pand as {found}, sending nothing", item.id, s.moment);
         return Ok((found, None));
     }
-    let png = std::fs::read(&s.path).map_err(|e| Failure::Refused(format!("spool file {}: {e}", s.path)))?;
-    let stamped = copia::stamp(&png, &copia::build(item, &s.moment, &s.spooled)).map_err(Failure::Refused)?;
-    deliver(cfg, http, soul, stamped, token)
+    let bytes = std::fs::read(&s.path).map_err(|e| Failure::Refused(format!("spool file {}: {e}", s.path)))?;
+    let block = copia::build(item, &s.moment, &s.spooled);
+    let kind = match picture_kind(&bytes) {
+        Some("image/png") => {
+            let stamped = copia::stamp(&bytes, &block).map_err(Failure::Refused)?;
+            return deliver(cfg, http, soul, stamped, token);
+        }
+        Some(kind) => kind,
+        None => return Err(Failure::Refused(format!("{} is not a PNG, JPEG or WebP picture", s.path))),
+    };
+    // A JPEG or WebP (an import) goes as it is, and its copia block follows
+    // through pand's /media/{id}/xmp, which reads it with an arriving file's
+    // rules. The id is kept first, so a failed block is resent without
+    // sending the picture twice.
+    let key = format!("/delivered/{}", s.moment);
+    let (id, refused) = match item.payload.pointer(&key).and_then(|v| v.as_str()) {
+        Some(id) => (id.to_string(), None),
+        None => {
+            let got = deliver_bytes(cfg, http, soul, bytes, kind, token)?;
+            let (m, id) = (s.moment.clone(), got.0.clone());
+            soul.update(&item.id, |i| { i.payload["delivered"][m] = id.into(); Ok(()) })
+                .map_err(|e| Failure::Bounce(format!("delivered as {} but not recorded: {e}", got.0)))?;
+            got
+        }
+    };
+    let url = format!("{}/pan/media/{}/xmp", cfg.pan_url.trim_end_matches('/'), id.rsplit('/').next().unwrap_or(&id));
+    let resp = as_caller(token, "copia block", || http.post(&url).timeout(DELIVER_TIMEOUT)
+        .header("Content-Type", "application/rdf+xml").body(block.clone()))?;
+    check(resp, "copia block")?;
+    Ok((id, refused))
+}
+
+/// What kind of picture these bytes are, by their first bytes.
+pub(crate) fn picture_kind(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
+    else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
+    else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
 }
 
 /// What happens to an item after a failure at `step`.

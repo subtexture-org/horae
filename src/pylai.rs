@@ -169,8 +169,10 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
     let staged = match filled(&b.image_b64) {
         None => None,
         Some(s) => match base64::engine::general_purpose::STANDARD.decode(s.trim()) {
-            Ok(bytes) if bytes.starts_with(b"\x89PNG") => Some(bytes),
-            Ok(_) => return refuse(StatusCode::BAD_REQUEST, "enqueue_bad_image", "image-b64 is not a PNG"),
+            Ok(bytes) => match crate::worker::picture_kind(&bytes) {
+                Some(kind) => Some((bytes, kind.trim_start_matches("image/").replace("jpeg", "jpg"))),
+                None => return refuse(StatusCode::BAD_REQUEST, "enqueue_bad_image", "image-b64 is not a PNG, JPEG or WebP picture"),
+            },
             Err(e) => return refuse(StatusCode::BAD_REQUEST, "enqueue_bad_image", format!("image-b64 is not valid base64: {e}")),
         },
     };
@@ -178,9 +180,9 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
     let at = now();
     let id = new_id();
     let mut payload = fold(&b);
-    if let Some(bytes) = staged {
+    if let Some((bytes, ext)) = staged {
         let moment = payload.get("momentId").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
-        let path = soul.spool.join(format!("{moment}.png"));
+        let path = soul.spool.join(format!("{moment}.{ext}"));
         if let Err(e) = std::fs::write(&path, &bytes) {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, "enqueue_stage", format!("spool write failed: {e}"));
         }
