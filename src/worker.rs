@@ -275,7 +275,8 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
 /// one delivery. Rendering and delivering run on separate threads, so a slow
 /// or stuck pand never stops the renders (goodlux, 2026-11-21).
 fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool) -> (bool, bool) {
-    for soul in souls {
+    let step = if delivering { Step::Deliver } else { Step::Render };
+    for soul in &crate::soul::by_next(souls, Process::Image, step) {
         if !delivering {
         // Render.
         match soul.claim(Process::Image, Step::Render, name) {

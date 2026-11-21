@@ -351,7 +351,7 @@ fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &s
 /// Render one clip, if one is waiting. Never delivers: a slow or stuck pand
 /// must not stop the clip servers (goodlux, 2026-11-21).
 fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
-    for soul in souls {
+    for soul in &crate::soul::by_next(souls, Process::Clip, Step::Render) {
         match soul.claim(Process::Clip, Step::Render, name) {
             Ok(Some(item)) => {
                 let bounced = match render(cfg, http, soul, &item) {
@@ -387,7 +387,7 @@ fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul
 
 /// Deliver one finished clip, if one is waiting. Runs on its own thread.
 fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
-    for soul in souls {
+    for soul in &crate::soul::by_next(souls, Process::Clip, Step::Deliver) {
         match soul.claim(Process::Clip, Step::Deliver, name) {
             Ok(Some(item)) => {
                 let path = item.payload.pointer("/spool/0/path").and_then(|v| v.as_str()).unwrap_or_default().to_string();

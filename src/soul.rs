@@ -274,6 +274,14 @@ impl Soul {
         self.save(&mut items, item)
     }
 
+    /// The (priority, createdDate) of the item `claim` would take next here.
+    pub fn next_key(&self, process: Process, step: Step) -> Option<(i64, chrono::DateTime<chrono::FixedOffset>)> {
+        self.lock().values()
+            .filter(|i| i.status == Status::Queued && i.process == process && i.step == Some(step))
+            .map(|i| (i.priority, i.created_date))
+            .min()
+    }
+
     /// The next queued item of this process at this step: lowest priority
     /// number first, then oldest. Marked running in the same lock.
     pub fn claim(&self, process: Process, step: Step, by: &str) -> Result<Option<QueueItem>> {
@@ -289,4 +297,16 @@ impl Soul {
         item.claimed_by = Some(by.to_string());
         self.save(&mut items, item).map(Some)
     }
+}
+
+/// The stores with work at this step, in the order their next items would be
+/// taken across all stores: lowest priority first, then oldest. Priority is a
+/// fleet-wide order, not a per-store one; walking stores by name let one
+/// store's backfill starve every store whose name sorts after it.
+pub fn by_next(souls: &[std::sync::Arc<Soul>], process: Process, step: Step) -> Vec<std::sync::Arc<Soul>> {
+    let mut keyed: Vec<_> = souls.iter()
+        .filter_map(|s| s.next_key(process, step).map(|k| (k, s.clone())))
+        .collect();
+    keyed.sort_by_key(|(k, _)| *k);
+    keyed.into_iter().map(|(_, s)| s).collect()
 }
