@@ -61,12 +61,20 @@ The vocabulary is `ontology/horae.ttl`.
 ## What a clip request carries
 
 A clip request names its start still by Pan id; it does not carry a picture.
-horaed reads the still from Pan, picks the nearest of the ratios LTX's
-workflow sizes correctly (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9),
-centre-crops the still to it (the largest box of that ratio, nothing scaled)
-and sends the cropped still to the clip server. The workflow's
-ResolutionSelector turns the ratio and 2.1 megapixels into the clip's size.
-horaed holds the other values: 12 seconds, strength 0.8, img_compression 35.
+horaed reads the still from Pan, uploads it to the clip server as it is, and
+posts the image-to-video workflow `workflows/ltx25_i2v_api.json` (ComfyUI API
+format) with four inputs set and nothing else changed:
+
+| Node | Input | Set to |
+|---|---|---|
+| `405:376` | `value` | the request's prompt, verbatim |
+| `i1` | `image` | the uploaded still's name |
+| `405:339` | `noise_seed` | the request's seed, 216 when none is sent |
+| `409` | `aspect_ratio` | the LTX ratio nearest the still's shape (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9) |
+
+The workflow sizes and centre-crops the still itself, in both of its stages,
+and holds every other value (12 seconds, 2.1 megapixels, strength 0.8,
+img_compression 35, 24 fps). Workflow files live in `workflows/`.
 
 POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 

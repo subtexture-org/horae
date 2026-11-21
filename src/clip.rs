@@ -25,23 +25,20 @@ use crate::worker::{as_caller, check, classify, deliver_bytes, fail, find_linked
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TEMPLATE: &str = include_str!("../workflows/ltx25_t2v_api.json");
+/// The image-to-video workflow, in ComfyUI's API format, as Selkie's sender
+/// posted it (goodlux, 2026-11-21). Workflow files live in workflows/. Per
+/// clip horaed sets four inputs and nothing else: 405:376 the prompt, i1 the
+/// uploaded still, 405:339 the seed, 409 the aspect ratio. The workflow sizes
+/// and centre-crops the still itself in both stages, so it is uploaded as it is.
+const WORKFLOW: &str = include_str!("../workflows/ltx25_i2v_api.json");
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 
-/// What a clip request must carry. The producer sends a Pan id, not a
-/// picture, so the still's preparation is horaed's (goodlux, 2026-11-21):
-/// it reads the still from Pan, picks the nearest LTX ratio, crops to it and
-/// sends the cropped still. A `seed` and `setId` may come with the request.
+/// What a clip request must carry; a `seed` and `setId` may come with it.
 pub const REQUIRED: [&str; 2] = ["prompt", "startImage"];
 
-/// Held here, not sent by the producer: the values Selkie's clip scripts
-/// used (her clip spec, section 2).
-const MEGAPIXELS: f64 = 2.1;
-const SECONDS: i64 = 12;
-const STRENGTH: f64 = 0.8;
-const IMG_COMPRESSION: i64 = 35;
+/// The seed when a request sends none.
 const SEED: i64 = 216;
 
 /// The aspect ratios LTX's workflow sizes correctly: exactly the options of
@@ -63,23 +60,11 @@ fn nearest(w: u32, h: u32) -> (&'static str, &'static str) {
     *RATIOS.iter().min_by(|x, y| (of(x.0) - shape).abs().total_cmp(&(of(y.0) - shape).abs())).unwrap()
 }
 
-/// The still, centre-cropped to the nearest LTX ratio (the largest box of
-/// that ratio inside it, nothing scaled), as PNG; and the selector option.
-fn fit(still: &[u8]) -> Result<(Vec<u8>, &'static str), Failure> {
-    let img = image::load_from_memory(still).map_err(|e| Failure::Refused(format!("start still unreadable: {e}")))?;
-    let (w, h) = (img.width(), img.height());
-    let (short, option) = nearest(w, h);
-    let (a, b) = short.split_once(':').unwrap();
-    let (a, b): (u64, u64) = (a.parse().unwrap(), b.parse().unwrap());
-    let (cw, ch) = if (w as u64) * b > (h as u64) * a {
-        (((h as u64) * a / b) as u32, h)
-    } else {
-        (w, ((w as u64) * b / a) as u32)
-    };
-    let cropped = img.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
-    let mut out = std::io::Cursor::new(Vec::new());
-    cropped.write_to(&mut out, image::ImageFormat::Png).map_err(|e| Failure::Refused(format!("cropped still: {e}")))?;
-    Ok((out.into_inner(), option))
+/// The still's width and height, read from its header (nothing decoded).
+fn dimensions(still: &[u8]) -> Result<(u32, u32), Failure> {
+    image::ImageReader::new(std::io::Cursor::new(still)).with_guessed_format()
+        .map_err(|e| Failure::Refused(format!("start still unreadable: {e}")))?
+        .into_dimensions().map_err(|e| Failure::Refused(format!("start still unreadable: {e}")))
 }
 
 fn gen(cfg: &Config, rest: &str) -> String {
@@ -136,48 +121,15 @@ pub fn missing(p: &serde_json::Value) -> Option<String> {
     (!gone.is_empty()).then(|| gone.join(", "))
 }
 
-/// The ComfyUI graph for one clip: the template, the cropped still's ratio
-/// in its ResolutionSelector (which turns ratio and megapixels into the size
-/// both passes read, the first at half), and the still wired to both passes.
+/// The workflow for one clip: WORKFLOW with its four per-clip inputs set.
 fn graph(item: &QueueItem, start: &str, ratio: &str) -> Result<serde_json::Value, Failure> {
     let p = &item.payload;
     if let Some(m) = missing(p) { return Err(Failure::Refused(format!("clip request lacks {m}"))); }
-    let seed = p.get("seed").and_then(|v| v.as_i64()).unwrap_or(SEED);
-    let (megapixels, seconds, strength, compression) = (MEGAPIXELS, SECONDS, STRENGTH, IMG_COMPRESSION);
-    let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
-    let o = g.as_object_mut().unwrap();
-    // The template's prompt-helper branch is off; its nodes do not survive
-    // the conversion, so they go (as run_ltx.py does).
-    for k in ["405:380", "405:393", "405:381", "405:383", "405:382"] { o.remove(k); }
-    let set = |g: &mut serde_json::Value, node: &str, key: &str, v: serde_json::Value| { g[node]["inputs"][key] = v; };
-    set(&mut g, "405:364", "text", serde_json::json!(["405:376", 0]));
-    set(&mut g, "405:376", "value", p["prompt"].clone()); // verbatim
-    set(&mut g, "405:362", "value", serde_json::json!(seconds));
-    set(&mut g, "409", "aspect_ratio", serde_json::json!(ratio));
-    set(&mut g, "409", "megapixels", serde_json::json!(megapixels));
-    set(&mut g, "405:339", "noise_seed", serde_json::json!(seed));
-    g["75"]["inputs"]["format"] = "auto".into();
-    g["75"]["inputs"]["format.codec"] = "auto".into();
-    set(&mut g, "75", "filename_prefix", serde_json::json!(format!("video/horae_{}", item.id)));
-    let o = g.as_object_mut().unwrap();
-    let mut node = |k: &str, v: serde_json::Value| { o.insert(k.to_string(), v); };
-    let scale = |img: &str, w: serde_json::Value, h: serde_json::Value| serde_json::json!({"class_type": "ImageScale",
-        "inputs": {"image": [img, 0], "upscale_method": "lanczos", "width": w, "height": h, "crop": "center"}});
-    let prep = |img: &str| serde_json::json!({"class_type": "LTXVPreprocess", "inputs": {"image": [img, 0], "img_compression": compression}});
-    let half = (serde_json::json!(["405:353", 1]), serde_json::json!(["405:355", 1]));
-    let full = (serde_json::json!(["405:372", 0]), serde_json::json!(["405:360", 0]));
-    // One still: image-to-video in place, at each of the two passes (i2v.py).
-    node("i1", serde_json::json!({"class_type": "LoadImage", "inputs": {"image": start}}));
-    node("i2", scale("i1", half.0, half.1));
-    node("i3", prep("i2"));
-    node("i4", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i3", 0],
-        "latent": ["405:356", 0], "strength": strength, "bypass": false}}));
-    node("i5", scale("i1", full.0, full.1));
-    node("i6", prep("i5"));
-    node("i7", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i6", 0],
-        "latent": ["405:348", 0], "strength": strength, "bypass": false}}));
-    g["405:377"]["inputs"]["video_latent"] = serde_json::json!(["i4", 0]);
-    g["405:340"]["inputs"]["video_latent"] = serde_json::json!(["i7", 0]);
+    let mut g: serde_json::Value = serde_json::from_str(WORKFLOW).map_err(|e| Failure::Refused(format!("workflow: {e}")))?;
+    g["405:376"]["inputs"]["value"] = p["prompt"].clone(); // verbatim
+    g["i1"]["inputs"]["image"] = start.into();
+    g["405:339"]["inputs"]["noise_seed"] = p.get("seed").and_then(|v| v.as_i64()).unwrap_or(SEED).into();
+    g["409"]["inputs"]["aspect_ratio"] = ratio.into();
     Ok(g)
 }
 
@@ -208,8 +160,9 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
 fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref())?;
-    let (cropped, ratio) = fit(&start_png)?;
-    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), cropped)?;
+    let (w, h) = dimensions(&start_png)?;
+    let ratio = nearest(w, h).1;
+    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
     let g = graph(item, &start, ratio)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
@@ -478,16 +431,18 @@ mod tests {
     }
 
     #[test]
-    fn the_graph_takes_the_ratio_and_the_held_values() {
-        let g = graph(&clip(), "s.png", "3:4 (Portrait Standard)").unwrap();
+    fn the_workflow_changes_only_its_four_inputs() {
+        let g = graph(&clip(), "s.png", "1:1 (Square)").unwrap();
+        let mut w: serde_json::Value = serde_json::from_str(WORKFLOW).unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
-        assert_eq!(g["409"]["inputs"]["aspect_ratio"], "3:4 (Portrait Standard)");
-        assert_eq!(g["409"]["inputs"]["megapixels"], 2.1);
-        assert_eq!(g["405:362"]["inputs"]["value"], 12);
+        assert_eq!(g["i1"]["inputs"]["image"], "s.png");
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
-        assert_eq!(g["i4"]["inputs"]["strength"], 0.8);
-        assert_eq!(g["i3"]["inputs"]["img_compression"], 35);
-        assert_eq!(g["i5"]["inputs"]["width"], serde_json::json!(["405:372", 0]));
+        assert_eq!(g["409"]["inputs"]["aspect_ratio"], "1:1 (Square)");
+        w["405:376"]["inputs"]["value"] = g["405:376"]["inputs"]["value"].clone();
+        w["i1"]["inputs"]["image"] = "s.png".into();
+        w["405:339"]["inputs"]["noise_seed"] = 216.into();
+        w["409"]["inputs"]["aspect_ratio"] = "1:1 (Square)".into();
+        assert_eq!(g, w, "anything else differs from the workflow file");
         let mut item = clip();
         item.payload["seed"] = 7.into();
         assert_eq!(graph(&item, "s.png", "1:1 (Square)").unwrap()["405:339"]["inputs"]["noise_seed"], 7);
@@ -503,16 +458,10 @@ mod tests {
     }
 
     #[test]
-    fn the_still_is_cropped_to_its_nearest_ltx_ratio() {
-        let png = |w: u32, h: u32| { let mut o = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::new_rgb8(w, h).write_to(&mut o, image::ImageFormat::Png).unwrap(); o.into_inner() };
-        let size = |b: &[u8]| { let i = image::load_from_memory(b).unwrap(); (i.width(), i.height()) };
-        let (out, r) = fit(&png(1664, 2048)).unwrap();   // 13:16, nearest 3:4
-        assert_eq!(r, "3:4 (Portrait Standard)");
-        assert_eq!(size(&out), (1536, 2048));
-        let (out, r) = fit(&png(1920, 1080)).unwrap();   // already 16:9
-        assert_eq!((r, size(&out)), ("16:9 (Widescreen)", (1920, 1080)));
-        assert_eq!(nearest(1000, 1000).0, "1:1");
+    fn the_ratio_is_the_nearest_ltx_one() {
+        assert_eq!(nearest(1536, 1536).0, "1:1");
+        assert_eq!(nearest(1664, 2048).0, "3:4");
+        assert_eq!(nearest(1920, 1080).0, "16:9");
         assert_eq!(nearest(1000, 1500).0, "2:3");
     }
 

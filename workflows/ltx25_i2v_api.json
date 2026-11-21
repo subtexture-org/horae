@@ -21,7 +21,7 @@
   "class_type": "LTXVConcatAVLatent",
   "inputs": {
    "video_latent": [
-    "405:348",
+    "i7",
     0
    ],
    "audio_latent": [
@@ -216,7 +216,7 @@
  "405:339": {
   "class_type": "RandomNoise",
   "inputs": {
-   "noise_seed": 558811532553686
+   "noise_seed": 1
   }
  },
  "405:365": {
@@ -240,7 +240,7 @@
   "class_type": "LTXVConcatAVLatent",
   "inputs": {
    "video_latent": [
-    "405:356",
+    "i4",
     0
    ],
    "audio_latent": [
@@ -253,7 +253,7 @@
   "class_type": "CLIPTextEncode",
   "inputs": {
    "text": [
-    "405:382",
+    "405:376",
     0
    ],
    "clip": [
@@ -308,32 +308,6 @@
    ]
   }
  },
- "405:381": {
-  "class_type": "PreviewAny",
-  "inputs": {
-   "source": [
-    "405:382",
-    0
-   ]
-  }
- },
- "405:382": {
-  "class_type": "ComfySwitchNode",
-  "inputs": {
-   "switch": [
-    "405:383",
-    0
-   ],
-   "on_false": [
-    "405:376",
-    0
-   ],
-   "on_true": [
-    "405:380",
-    0
-   ]
-  }
- },
  "405:371": {
   "class_type": "LatentUpscaleModelLoader",
   "inputs": {
@@ -365,23 +339,6 @@
    "clip_name": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
    "type": "ltxv",
    "device": "default"
-  }
- },
- "405:380": {
-  "class_type": "TextGenerateLTX2Prompt",
-  "inputs": {
-   "prompt": [
-    "405:376",
-    0
-   ],
-   "max_length": 600,
-   "thinking": "on",
-   "use_default_template": 0.7,
-   "mtp": 64,
-   "clip": [
-    "405:393",
-    0
-   ]
   }
  },
  "405:378": {
@@ -446,7 +403,7 @@
  "405:362": {
   "class_type": "PrimitiveInt",
   "inputs": {
-   "value": 5
+   "value": 12
   }
  },
  "405:372": {
@@ -461,39 +418,129 @@
  "405:376": {
   "class_type": "PrimitiveStringMultiline",
   "inputs": {
-   "value": "A close-up of an Arctic hunter's face, his eyes fixed straight ahead, narrowed and locked on something in the far distance directly in front of him, frost dusting his dark beard, one hand slowly reaching toward the rifle slung on his back, his breath quick and shallow, the tension in his jaw visible even through the scarf. The camera slowly pulls back, revealing him crouched at the edge of an ice floe, and ahead of him, in the exact direction of his gaze, a polar bear moves slowly along a distant ice ridge, its pale coat blending into the white haze, facing toward him. The pull-back continues, the hunter in the foreground and the bear far ahead, the two facing each other across the dark lead of water, the ice field and grey sea stretching around them, seabirds wheeling overhead. Midway through the shot, the complete title \"LTX-2.5\" fades in large and centered, plain white sans-serif letters with wide spacing, no glow, no shadow, no ornament, the lettering large enough to dominate the center of the frame, emerging slowly from the mist, resting still and blending into the snowscape, with the hunter and the bear still visible below on either side of the title, staying through the end of the scene. The wind carries the distant sound of shifting ice, a single low growl rolling across the water."
-  }
- },
- "405:393": {
-  "class_type": "CLIPLoader",
-  "inputs": {
-   "clip_name": "gemma4_e2b_it_int8_convrot.safetensors",
-   "type": "ltxv",
-   "device": "default"
-  }
- },
- "405:383": {
-  "class_type": "PrimitiveBoolean",
-  "inputs": {
-   "value": false
+   "value": "<PROMPT>"
   }
  },
  "75": {
   "class_type": "SaveVideo",
   "inputs": {
-   "filename_prefix": "video/LTX_2.5_t2v",
+   "filename_prefix": "video/selkie_i2v",
    "video": [
     "405:370",
     0
-   ]
+   ],
+   "format": "auto",
+   "format.codec": "auto"
   }
  },
  "409": {
   "class_type": "ResolutionSelector",
   "inputs": {
-   "aspect_ratio": "16:9 (Widescreen)",
-   "megapixels": 0.9,
+   "aspect_ratio": "3:4 (Portrait Standard)",
+   "megapixels": 2.1,
    "multiple": 32
+  }
+ },
+ "i1": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "<UPLOADED IMAGE NAME>"
+  }
+ },
+ "i2": {
+  "class_type": "ImageScale",
+  "inputs": {
+   "image": [
+    "i1",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "width": [
+    "405:353",
+    1
+   ],
+   "height": [
+    "405:355",
+    1
+   ],
+   "crop": "center"
+  }
+ },
+ "i3": {
+  "class_type": "LTXVPreprocess",
+  "inputs": {
+   "image": [
+    "i2",
+    0
+   ],
+   "img_compression": 35
+  }
+ },
+ "i4": {
+  "class_type": "LTXVImgToVideoInplace",
+  "inputs": {
+   "vae": [
+    "405:385",
+    0
+   ],
+   "image": [
+    "i3",
+    0
+   ],
+   "latent": [
+    "405:356",
+    0
+   ],
+   "strength": 0.8,
+   "bypass": false
+  }
+ },
+ "i5": {
+  "class_type": "ImageScale",
+  "inputs": {
+   "image": [
+    "i1",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "width": [
+    "409",
+    0
+   ],
+   "height": [
+    "409",
+    1
+   ],
+   "crop": "center"
+  }
+ },
+ "i6": {
+  "class_type": "LTXVPreprocess",
+  "inputs": {
+   "image": [
+    "i5",
+    0
+   ],
+   "img_compression": 35
+  }
+ },
+ "i7": {
+  "class_type": "LTXVImgToVideoInplace",
+  "inputs": {
+   "vae": [
+    "405:385",
+    0
+   ],
+   "image": [
+    "i6",
+    0
+   ],
+   "latent": [
+    "405:348",
+    0
+   ],
+   "strength": 0.8,
+   "bypass": false
   }
  }
 }
