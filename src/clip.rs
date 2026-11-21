@@ -8,9 +8,9 @@
 //! `/gen/ltx/on/{server}/...` (iris docs/2026_11_20_GEN_ROUTES.md).
 //!
 //! The graph is m3rc's LTX-2.5 text-to-video template (`workflows/`) with
-//! selkie's image-to-video wiring (one still) or first-and-last-frame wiring
-//! (a start and an end still), ported from her Sketchbook scripts. The
-//! sentence goes to the renderer exactly as written.
+//! selkie's image-to-video wiring, ported from her Sketchbook scripts: one
+//! start still and a sentence, nothing more (goodlux, 2026-11-21: no end
+//! stills or keyframes). The sentence goes to the renderer exactly as written.
 //!
 //! No clip server answering (503 from Arke) puts the item back in line with
 //! no attempt used, so a renderer that goes away never fails the queue; work
@@ -33,7 +33,6 @@ const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C
 /// The settings every clip got from selkie's scripts (her clip spec, section 2).
 const SECONDS: f64 = 12.0;
 const STRENGTH: f64 = 0.8;
-const STRENGTH_WITH_END: f64 = 0.75;
 const MEGAPIXELS: f64 = 2.1;
 const SEED: i64 = 216;
 const IMG_COMPRESSION: i64 = 35;
@@ -77,27 +76,21 @@ fn png_size(b: &[u8]) -> Option<(u32, u32)> {
     ))
 }
 
-/// ResolutionSelector's word for the clip's shape. `aspect` when given,
-/// otherwise the nearest to the start still's own shape.
-fn aspect(payload: &serde_json::Value, still: &[u8]) -> &'static str {
-    let word = text(payload, "aspect").map(str::to_string).unwrap_or_else(|| match png_size(still) {
-        Some((w, h)) if w > h => "landscape".into(),
-        Some((w, h)) if w == h => "square".into(),
-        _ => "portrait".into(),
-    });
-    match word.as_str() {
-        "square" => "1:1 (Square)",
-        "landscape" => "16:9 (Widescreen)",
+/// ResolutionSelector's preset nearest the start still's shape: only used
+/// when the still's size cannot be read (it is not a PNG).
+fn aspect(still: &[u8]) -> &'static str {
+    match png_size(still) {
+        Some((w, h)) if w > h => "16:9 (Widescreen)",
+        Some((w, h)) if w == h => "1:1 (Square)",
         _ => "3:4 (Portrait Standard)",
     }
 }
 
-/// The clip's own size when no `aspect` is asked for: the start still's
+/// The clip's own size: the start still's
 /// shape at about MEGAPIXELS, each side a multiple of 64 (so the half-size
 /// first stage stays a multiple of 32). The still is then barely cropped,
 /// where a preset shape (3:4 for a 13:16 still) trims its top and bottom.
-fn size(payload: &serde_json::Value, still: &[u8]) -> Option<(i64, i64)> {
-    if text(payload, "aspect").is_some() { return None; }
+fn size(still: &[u8]) -> Option<(i64, i64)> {
     let (w, h) = png_size(still)?;
     let (w, h) = (w as f64, h as f64);
     let k = (MEGAPIXELS * 1_000_000.0 / (w * h)).sqrt();
@@ -122,11 +115,11 @@ fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, 
 }
 
 /// The ComfyUI graph for one clip: the template, then the still(s) wired in.
-fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str, size: Option<(i64, i64)>) -> Result<serde_json::Value, Failure> {
+fn graph(item: &QueueItem, start: &str, shape: &str, size: Option<(i64, i64)>) -> Result<serde_json::Value, Failure> {
     let p = &item.payload;
     let mut g: serde_json::Value = serde_json::from_str(TEMPLATE).map_err(|e| Failure::Refused(format!("template: {e}")))?;
     let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
-    let strength = num("strength").unwrap_or(if end.is_some() { STRENGTH_WITH_END } else { STRENGTH });
+    let strength = num("strength").unwrap_or(STRENGTH);
     let o = g.as_object_mut().unwrap();
     // The template's prompt-helper branch is off; its nodes do not survive
     // the conversion, so they go (as run_ltx.py does).
@@ -153,50 +146,18 @@ fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str, size: Op
     let prep = |img: &str| serde_json::json!({"class_type": "LTXVPreprocess", "inputs": {"image": [img, 0], "img_compression": IMG_COMPRESSION}});
     let half = (serde_json::json!(["405:353", 1]), serde_json::json!(["405:355", 1]));
     let full = (serde_json::json!(["409", 0]), serde_json::json!(["409", 1]));
-    match end {
-        // One still: image-to-video in place, at each of the two stages (i2v.py).
-        None => {
-            node("i1", serde_json::json!({"class_type": "LoadImage", "inputs": {"image": start}}));
-            node("i2", scale("i1", half.0, half.1));
-            node("i3", prep("i2"));
-            node("i4", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i3", 0],
-                "latent": ["405:356", 0], "strength": strength, "bypass": false}}));
-            node("i5", scale("i1", full.0, full.1));
-            node("i6", prep("i5"));
-            node("i7", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i6", 0],
-                "latent": ["405:348", 0], "strength": strength, "bypass": false}}));
-            g["405:377"]["inputs"]["video_latent"] = serde_json::json!(["i4", 0]);
-            g["405:340"]["inputs"]["video_latent"] = serde_json::json!(["i7", 0]);
-        }
-        // A first and a last still: one guide per keyframe per stage, the
-        // guides cropped before the next stage and before decoding (flf.py).
-        Some(end) => {
-            let keys = [(start, 0i64), (end, -1i64)];
-            let chain = |g: &mut serde_json::Value, prefix: &str, latent: serde_json::Value, w: &serde_json::Value, h: &serde_json::Value| {
-                let (mut pos, mut neg, mut lat) = (serde_json::json!(["405:365", 0]), serde_json::json!(["405:365", 1]), latent);
-                for (n, (img, idx)) in keys.iter().enumerate() {
-                    let (l, s, pp, ag) = (format!("{prefix}L{n}"), format!("{prefix}S{n}"), format!("{prefix}P{n}"), format!("{prefix}G{n}"));
-                    g[&l] = serde_json::json!({"class_type": "LoadImage", "inputs": {"image": img}});
-                    g[&s] = scale(&l, w.clone(), h.clone());
-                    g[&pp] = prep(&s);
-                    g[&ag] = serde_json::json!({"class_type": "LTXVAddGuide", "inputs": {"positive": pos, "negative": neg,
-                        "vae": ["405:385", 0], "latent": lat, "image": [pp, 0], "frame_idx": idx, "strength": strength}});
-                    pos = serde_json::json!([ag, 0]); neg = serde_json::json!([ag, 1]); lat = serde_json::json!([ag, 2]);
-                }
-                (pos, neg, lat)
-            };
-            let (p1, n1, l1) = chain(&mut g, "a", serde_json::json!(["405:356", 0]), &half.0, &half.1);
-            g["405:388"]["inputs"]["positive"] = p1.clone(); g["405:388"]["inputs"]["negative"] = n1.clone();
-            g["405:377"]["inputs"]["video_latent"] = l1;
-            g["c1"] = serde_json::json!({"class_type": "LTXVCropGuides", "inputs": {"positive": p1, "negative": n1, "latent": ["405:367", 0]}});
-            g["405:348"]["inputs"]["samples"] = serde_json::json!(["c1", 2]);
-            let (p2, n2, l2) = chain(&mut g, "b", serde_json::json!(["405:348", 0]), &full.0, &full.1);
-            g["405:391"]["inputs"]["positive"] = p2.clone(); g["405:391"]["inputs"]["negative"] = n2.clone();
-            g["405:340"]["inputs"]["video_latent"] = l2;
-            g["c2"] = serde_json::json!({"class_type": "LTXVCropGuides", "inputs": {"positive": p2, "negative": n2, "latent": ["405:369", 0]}});
-            g["405:374"]["inputs"]["samples"] = serde_json::json!(["c2", 2]);
-        }
-    }
+    // One still: image-to-video in place, at each of the two stages (i2v.py).
+        node("i1", serde_json::json!({"class_type": "LoadImage", "inputs": {"image": start}}));
+        node("i2", scale("i1", half.0, half.1));
+        node("i3", prep("i2"));
+        node("i4", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i3", 0],
+            "latent": ["405:356", 0], "strength": strength, "bypass": false}}));
+        node("i5", scale("i1", full.0, full.1));
+        node("i6", prep("i5"));
+        node("i7", serde_json::json!({"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["405:385", 0], "image": ["i6", 0],
+            "latent": ["405:348", 0], "strength": strength, "bypass": false}}));
+        g["405:377"]["inputs"]["video_latent"] = serde_json::json!(["i4", 0]);
+        g["405:340"]["inputs"]["video_latent"] = serde_json::json!(["i7", 0]);
     Ok(g)
 }
 
@@ -204,17 +165,10 @@ fn graph(item: &QueueItem, start: &str, end: Option<&str>, shape: &str, size: Op
 fn render(cfg: &Config, http: &reqwest::blocking::Client, item: &QueueItem) -> Result<(Vec<u8>, String), Failure> {
     let p = &item.payload;
     let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default())?;
-    let shape = aspect(p, &start_png);
-    let size = size(p, &start_png);
+    let shape = aspect(&start_png);
+    let size = size(&start_png);
     let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
-    let end = match text(p, "endImage") {
-        None => None,
-        Some(addr) => {
-            let png = fetch_still(cfg, http, addr)?;
-            Some(upload(cfg, http, Some(&server), &format!("horae_{}_end.png", item.id), png)?.0)
-        }
-    };
-    let g = graph(item, &start, end.as_deref(), shape, size)?;
+    let g = graph(item, &start, shape, size)?;
     let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
         .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
     let queued: serde_json::Value = check(resp, "clip queue")?.json().map_err(|e| Failure::Bounce(format!("queue reply unreadable: {e}")))?;
@@ -266,16 +220,14 @@ fn xml(s: &str) -> String {
 }
 
 /// The links a clip carries into pand, in an XMP `uuid` box at the end of
-/// the MP4 (where pand reads it): the queue item, the start and end stills,
+/// the MP4 (where pand reads it): the queue item, the start still,
 /// the film's VideoSet, every other link the item carries, and the dates.
 fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::FixedOffset>) -> Vec<u8> {
     let p = &item.payload;
     let mut joins = vec![format!("<horae/QueueItem/{}>", item.id)];
     let mut add = |v: String| if !joins.contains(&v) { joins.push(v) };
-    for k in ["startImage", "endImage"] {
-        // A still is always a Pan Image; link it by its address, never a bare id.
-        if let Some(a) = text(p, k) { add(format!("<pan/Image/{}>", still_id(a))); }
-    }
+    // A still is always a Pan Image; link it by its address, never a bare id.
+    if let Some(a) = text(p, "startImage") { add(format!("<pan/Image/{}>", still_id(a))); }
     if let Some(set) = text(p, "setId") { add(format!("<pan/VideoSet/{set}>")); }
     for r in &item.related_to_id { add(format!("<{}>", r.trim_start_matches('<').trim_end_matches('>'))); }
     let mut body = String::from("  <rdf:Description rdf:about=\"\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:pan=\"https://repolex.ai/ontology/pan/\">\n");
@@ -409,21 +361,20 @@ pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
 mod tests {
     use super::*;
 
-    fn clip(end: bool) -> QueueItem {
+    fn clip() -> QueueItem {
         let at = now();
         QueueItem {
             id: "abc123".into(), title: None, description: None, created_date: at, updated_date: at,
             related_to_id: vec![], process: Process::Clip, origin: crate::item::Origin::Direct,
             status: Status::Queued, step: Some(Step::Render), priority: 1, claimed_date: None, claimed_by: None,
             attempts: 0, last_error: None,
-            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>",
-                "endImage": if end { serde_json::json!("<pan/Image/bbbb2222>") } else { serde_json::Value::Null }, "setId": "my-film"}),
+            payload: serde_json::json!({"prompt": "A fixed camera holds  a set frame.\n", "startImage": "<pan/Image/aaaa1111>", "setId": "my-film"}),
         }
     }
 
     #[test]
     fn the_sentence_reaches_the_graph_byte_for_byte() {
-        let g = graph(&clip(false), "s.png", None, "3:4 (Portrait Standard)", None).unwrap();
+        let g = graph(&clip(), "s.png", "3:4 (Portrait Standard)", None).unwrap();
         assert_eq!(g["405:376"]["inputs"]["value"], "A fixed camera holds  a set frame.\n");
         assert_eq!(g["405:362"]["inputs"]["value"], 12);
         assert_eq!(g["405:339"]["inputs"]["noise_seed"], 216);
@@ -432,23 +383,17 @@ mod tests {
     }
 
     #[test]
-    fn an_end_still_wires_two_guides_per_stage() {
-        let g = graph(&clip(true), "s.png", Some("e.png"), "1:1 (Square)", Some((1280, 1600))).unwrap();
+    fn a_size_is_set_outright() {
+        let g = graph(&clip(), "s.png", "1:1 (Square)", Some((1280, 1600))).unwrap();
         assert_eq!(g["405:372"]["inputs"]["value"], 1280);
         assert_eq!(g["405:360"]["inputs"]["value"], 1600);
-        let g = graph(&clip(true), "s.png", Some("e.png"), "1:1 (Square)", None).unwrap();
-        assert_eq!(g["aG1"]["inputs"]["frame_idx"], -1);
-        assert_eq!(g["bG0"]["inputs"]["strength"], 0.75);
-        assert_eq!(g["405:374"]["inputs"]["samples"], serde_json::json!(["c2", 2]));
-        assert!(g.get("i4").is_none());
     }
 
     #[test]
     fn the_clip_keeps_the_still_shape() {
         let png = |w: u32, h: u32| { let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(); b.extend_from_slice(&w.to_be_bytes()); b.extend_from_slice(&h.to_be_bytes()); b.push(8); b };
-        assert_eq!(size(&serde_json::json!({}), &png(1664, 2048)), Some((1280, 1600)));
-        assert_eq!(size(&serde_json::json!({}), &png(1536, 1536)), Some((1472, 1472)));
-        assert_eq!(size(&serde_json::json!({"aspect": "landscape"}), &png(1664, 2048)), None);
+        assert_eq!(size(&png(1664, 2048)), Some((1280, 1600)));
+        assert_eq!(size(&png(1536, 1536)), Some((1472, 1472)));
     }
 
     #[test]
@@ -460,10 +405,10 @@ mod tests {
 
     #[test]
     fn the_clip_carries_its_links_in_a_trailing_xmp_box() {
-        let item = clip(true);
+        let item = clip();
         let out = stamp(&item, b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00", &item.created_date);
         let text = String::from_utf8_lossy(&out);
-        for link in ["&lt;horae/QueueItem/abc123&gt;", "&lt;pan/Image/aaaa1111&gt;", "&lt;pan/Image/bbbb2222&gt;", "&lt;pan/VideoSet/my-film&gt;"] {
+        for link in ["&lt;horae/QueueItem/abc123&gt;", "&lt;pan/Image/aaaa1111&gt;", "&lt;pan/VideoSet/my-film&gt;"] {
             assert!(text.contains(link), "{link}");
         }
         assert_eq!(&out[16 + 4..16 + 8], b"uuid");
