@@ -53,7 +53,43 @@ pub struct HealthResponse {
     pub version: String,
     /// When this horaed started (RFC 3339).
     pub started: String,
+    pub images: Work,
+    pub clips: Work,
+    pub image_servers: ImageServers,
+    pub clip_servers: ClipServers,
     pub stores: Vec<StoreCounts>,
+}
+
+/// One process across every store.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    /// Items waiting or running, all steps.
+    pub queued: usize,
+    /// The same, by step (compose, render, deliver).
+    pub queued_by_step: BTreeMap<String, usize>,
+    /// When the last item completed, i.e. landed in Pan (RFC 3339), or null.
+    pub last_completed: Option<String>,
+}
+
+/// Iris lists no picture servers, so this is the last answer a render got.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageServers {
+    pub note: String,
+    /// {at, ok, detail}: when, whether pictures came back, the refusal if any. Null until the first render since start.
+    #[schema(value_type = Option<Object>)]
+    pub last_answer: Option<serde_json::Value>,
+}
+
+/// From Iris GET /gen/ltx.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipServers {
+    pub available: usize,
+    pub up: Vec<String>,
+    pub known: Vec<String>,
+    pub source: String,
 }
 
 #[derive(Serialize, ToSchema)]

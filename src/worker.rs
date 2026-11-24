@@ -281,7 +281,12 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
         // Render.
         match soul.claim(Process::Image, Step::Render, name) {
             Ok(Some(item)) => {
-                let bounced = match render(cfg, http, &item.payload) {
+                let rendered = render(cfg, http, &item.payload);
+                match &rendered {
+                    Ok(_) => crate::status::image_answer(true, None),
+                    Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),
+                }
+                let bounced = match rendered {
                     Ok(pngs) => {
                         let mut paths = Vec::new();
                         let moments = copia::moment_ids(&moment_base(&item), pngs.len());

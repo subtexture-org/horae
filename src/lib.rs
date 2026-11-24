@@ -11,6 +11,7 @@ pub mod http;
 pub mod item;
 pub mod pylai;
 pub mod soul;
+pub mod status;
 pub mod worker;
 
 /// Horae's own vocabulary, compiled in, so the query index is built from the

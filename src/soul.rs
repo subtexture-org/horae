@@ -265,6 +265,23 @@ impl Soul {
         c
     }
 
+    /// For /horae/health: this process's waiting items by step, and when its
+    /// last item completed (the moment its picture or clip landed in Pan).
+    pub fn work(&self, process: Process) -> (BTreeMap<&'static str, usize>, Option<chrono::DateTime<chrono::FixedOffset>>) {
+        let mut waiting = BTreeMap::new();
+        let mut last = None;
+        for i in self.lock().values().filter(|i| i.process == process) {
+            match i.status {
+                Status::Queued | Status::Running => {
+                    *waiting.entry(i.step.map(|s| s.as_str()).unwrap_or("none")).or_insert(0) += 1;
+                }
+                Status::Completed => last = last.max(Some(i.updated_date)),
+                _ => {}
+            }
+        }
+        (waiting, last)
+    }
+
     /// Change an item under the lock. `f` returns Err to refuse the change.
     pub fn update(&self, id: &str, f: impl FnOnce(&mut QueueItem) -> Result<()>) -> Result<QueueItem> {
         let mut items = self.lock();

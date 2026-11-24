@@ -32,6 +32,8 @@ pub struct App {
     pub index: calamus::Index,
     pub keyring: tessera::Keyring,
     pub started: DateTime<FixedOffset>,
+    /// Iris, for the clip-server count on /horae/health.
+    pub render_url: String,
 }
 
 type Shared = Arc<App>;
@@ -142,9 +144,44 @@ async fn health(State(app): State<Shared>) -> Response {
     let stores: Vec<_> = app.souls.iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "counts": s.counts(),
     })).collect();
+    let work = |p: Process| {
+        let mut waiting: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut last = None;
+        for s in &app.souls {
+            let (w, l) = s.work(p);
+            for (k, n) in w { *waiting.entry(k).or_insert(0) += n; }
+            last = last.max(l);
+        }
+        serde_json::json!({
+            "queued": waiting.values().sum::<usize>(),
+            "queuedByStep": waiting,
+            "lastCompleted": last.map(|d| d.to_rfc3339()),
+        })
+    };
+    let url = format!("{}/gen/ltx", app.render_url.trim_end_matches('/'));
+    let clip_servers = tokio::task::spawn_blocking(move || {
+        let r = reqwest::blocking::Client::new().get(url).timeout(std::time::Duration::from_secs(5)).send().ok()?;
+        r.json::<serde_json::Value>().ok()
+    }).await.ok().flatten();
+    let (up, all): (Vec<String>, Vec<String>) = clip_servers.as_ref()
+        .and_then(|v| v.get("servers")).and_then(|s| s.as_object())
+        .map(|m| (m.iter().filter(|(_, s)| s.get("up") == Some(&serde_json::Value::Bool(true))).map(|(k, _)| k.clone()).collect(),
+                  m.keys().cloned().collect()))
+        .unwrap_or_default();
     Json(serde_json::json!({
         "service": "horaed", "version": env!("CARGO_PKG_VERSION"),
-        "started": app.started.to_rfc3339(), "stores": stores,
+        "started": app.started.to_rfc3339(),
+        "images": work(Process::Image),
+        "clips": work(Process::Clip),
+        "imageServers": {
+            "note": "Iris does not list picture servers; this is the last answer a render got",
+            "lastAnswer": crate::status::last_image_answer(),
+        },
+        "clipServers": {
+            "available": up.len(), "up": up, "known": all,
+            "source": if clip_servers.is_some() { "Iris GET /gen/ltx" } else { "Iris GET /gen/ltx did not answer" },
+        },
+        "stores": stores,
     })).into_response()
 }
 
