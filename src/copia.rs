@@ -105,6 +105,11 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     if let Some(set) = item.payload.get("setId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         joins.push(format!("<pan/ImageSet/{set}>"));
     }
+    for set in item.payload.get("setIds").and_then(|v| v.as_array()).into_iter().flatten()
+        .filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        let b = format!("<pan/ImageSet/{set}>");
+        if !joins.contains(&b) { joins.push(b); }
+    }
     for r in &item.related_to_id {
         let b = format!("<{}>", r.trim_start_matches('<').trim_end_matches('>'));
         if !joins.contains(&b) { joins.push(b); }

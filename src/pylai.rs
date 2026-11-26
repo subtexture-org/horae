@@ -63,6 +63,8 @@ pub struct Body {
     #[serde(default, alias = "image_b64")] image_b64: Option<String>,
     #[serde(default, alias = "moment_id")] moment_id: Option<String>,
     #[serde(default, alias = "set_id")] set_id: Option<String>,
+    /// More Pan ImageSets the pictures join, as bare names; `set-id` still works and both may be sent.
+    #[serde(default, alias = "set_ids")] set_ids: Option<Vec<String>>,
     #[serde(default, alias = "shotlist_id")] shotlist_id: Option<String>,
     #[serde(default)] #[schema(value_type = Option<Object>)] fields: Option<serde_json::Value>,
     #[serde(default, alias = "session_id")] session_id: Option<String>,
@@ -145,6 +147,13 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
     for (k, v) in texts {
         if let Some(v) = filled(v) { obj.insert(k.into(), v.into()); }
     }
+    let mut sets: Vec<String> = Vec::new();
+    for name in b.set_ids.iter().flatten().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        if filled(&b.set_id).map(str::trim) != Some(name) && !sets.iter().any(|s| s == name) {
+            sets.push(name.to_string());
+        }
+    }
+    if !sets.is_empty() { obj.insert("setIds".into(), sets.into()); }
     if let Some(s) = b.render_payload.as_ref().filter(|s| s.is_object()) {
         obj.insert("settings".into(), s.clone());
     }
@@ -219,5 +228,28 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
         }
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "enqueue_queue", e),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "enqueue_queue", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_named_set_joins_once() {
+        let b: super::Body = serde_json::from_str(r#"{"origin":"import","mode":"render_see","prompt":"p",
+            "set-id":"imported","set-ids":["imported"," beach-trip ","beach-trip",""]}"#).unwrap();
+        let obj = super::fold(&b);
+        assert_eq!(obj["setId"], "imported");
+        assert_eq!(obj["setIds"], serde_json::json!(["beach-trip"]));
+        let item = crate::item::QueueItem {
+            id: "x".into(), title: None, description: None,
+            created_date: chrono::Utc::now().fixed_offset(), updated_date: chrono::Utc::now().fixed_offset(),
+            related_to_id: vec![], process: crate::item::Process::Image, origin: crate::item::Origin::Import,
+            status: crate::item::Status::Queued, step: None, priority: 2,
+            claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
+            payload: serde_json::Value::Object(obj),
+        };
+        let xmp = crate::copia::build(&item, "m", &chrono::Utc::now().fixed_offset());
+        assert_eq!(xmp.matches("&lt;pan/ImageSet/imported&gt;").count() + xmp.matches("<pan/ImageSet/imported>").count(), 1);
+        assert_eq!(xmp.matches("&lt;pan/ImageSet/beach-trip&gt;").count() + xmp.matches("<pan/ImageSet/beach-trip>").count(), 1);
     }
 }
