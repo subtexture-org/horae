@@ -62,12 +62,12 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
     }
     body["prompt"] = prompt.into();
     // image-to-image: the start picture comes from Pan; Iris's /render takes it
-    // as reference_b64 and sends forge an img2img. Without a sent strength,
+    // as reference_b64 and sends forge an img2img. Without a sent denoising strength,
     // forge's own default denoising holds.
     if let Some(start) = payload.get("startImage").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
         let png = crate::clip::fetch_still(cfg, http, start, token)?;
         body["reference_b64"] = base64::engine::general_purpose::STANDARD.encode(png).into();
-        if let Some(s) = payload.get("strength").and_then(|v| v.as_f64()) {
+        if let Some(s) = payload.get("denoisingStrength").and_then(|v| v.as_f64()) {
             body["denoising_strength"] = s.into();
         }
     }

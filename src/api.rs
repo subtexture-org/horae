@@ -159,9 +159,9 @@ pub struct ImagePayload {
     /// from Pan, sends it to Iris's /render as reference_b64, and links the new pictures to it.
     #[schema(example = "<pan/Image/gtoquhei>")]
     pub start_image: Option<String>,
-    /// How far image-to-image moves from the start picture, 0 to 1 (denoising_strength);
-    /// forge's default when not sent.
-    pub strength: Option<f64>,
+    /// How far image-to-image moves from the start picture, 0 to 1, sent to Iris as
+    /// denoising_strength; forge's default when not sent.
+    pub denoising_strength: Option<f64>,
 }
 
 /// `payload` of a new item with `"process": "clip"`. Send the start still's

@@ -58,7 +58,7 @@ pub struct Body {
     #[serde(default, alias = "compose_text")] compose_text: Option<String>,
     #[serde(default)] prompt: Option<String>,
     #[serde(default, alias = "i2i_source_img")] i2i_source_img: Option<String>,
-    #[serde(default)] strength: Option<f64>,
+    #[serde(default, alias = "denoising_strength")] denoising_strength: Option<f64>,
     /// image-to-image: the start picture already in Pan, a bare id or `<pan/Image/{id}>`.
     #[serde(default, alias = "start_image")] start_image: Option<String>,
     #[serde(default, alias = "raw_request")] #[schema(value_type = Option<Object>)] raw_request: Option<serde_json::Value>,
@@ -115,12 +115,12 @@ fn validate(b: &Body) -> Result<Step, String> {
     if filled(&b.i2i_source_img).is_some() {
         return Err("i2i-source-img is retired; send start-image, the start picture's Pan id".into());
     }
-    if let Some(s) = b.strength {
+    if let Some(s) = b.denoising_strength {
         if filled(&b.start_image).is_none() {
-            return Err("strength is only valid with start-image (the picture image-to-image starts from)".into());
+            return Err("denoising-strength is only valid with start-image (the picture image-to-image starts from)".into());
         }
         if !(0.0..=1.0).contains(&s) {
-            return Err(format!("strength {s} is outside 0 to 1"));
+            return Err(format!("denoising-strength {s} is outside 0 to 1"));
         }
     }
     match b.mode.as_str() {
@@ -157,7 +157,7 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
     for (k, v) in texts {
         if let Some(v) = filled(v) { obj.insert(k.into(), v.into()); }
     }
-    if let Some(s) = b.strength { obj.insert("strength".into(), s.into()); }
+    if let Some(s) = b.denoising_strength { obj.insert("denoisingStrength".into(), s.into()); }
     let mut sets: Vec<String> = Vec::new();
     for name in b.set_ids.iter().flatten().map(|n| n.trim()).filter(|n| !n.is_empty()) {
         if filled(&b.set_id).map(str::trim) != Some(name) && !sets.iter().any(|s| s == name) {
@@ -267,14 +267,14 @@ mod tests {
     fn body(json: &str) -> super::Body { serde_json::from_str(json).unwrap() }
 
     #[test]
-    fn start_image_rides_into_the_payload_and_strength_needs_it() {
-        let b = body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"<pan/Image/abcd1234>","strength":0.6}"#);
+    fn start_image_rides_into_the_payload_and_denoising_strength_needs_it() {
+        let b = body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"<pan/Image/abcd1234>","denoising-strength":0.6}"#);
         assert!(super::validate(&b).is_ok());
         let obj = super::fold(&b);
         assert_eq!(obj["startImage"], "<pan/Image/abcd1234>");
-        assert_eq!(obj["strength"], 0.6);
-        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","strength":0.6}"#)).is_err());
-        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"x","strength":1.5}"#)).is_err());
+        assert_eq!(obj["denoisingStrength"], 0.6);
+        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","denoising-strength":0.6}"#)).is_err());
+        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"x","denoising-strength":1.5}"#)).is_err());
         assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","i2i-source-img":"x"}"#)).is_err());
     }
 }
