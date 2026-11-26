@@ -59,6 +59,8 @@ pub struct Body {
     #[serde(default)] prompt: Option<String>,
     #[serde(default, alias = "i2i_source_img")] i2i_source_img: Option<String>,
     #[serde(default)] strength: Option<f64>,
+    /// image-to-image: the start picture already in Pan, a bare id or `<pan/Image/{id}>`.
+    #[serde(default, alias = "start_image")] start_image: Option<String>,
     #[serde(default, alias = "raw_request")] #[schema(value_type = Option<Object>)] raw_request: Option<serde_json::Value>,
     #[serde(default, alias = "image_b64")] image_b64: Option<String>,
     #[serde(default, alias = "moment_id")] moment_id: Option<String>,
@@ -110,8 +112,16 @@ fn horae_origin(copia: &str) -> Origin {
 
 /// Which step the request starts at, or why it is refused.
 fn validate(b: &Body) -> Result<Step, String> {
-    if b.strength.is_some() && filled(&b.i2i_source_img).is_none() {
-        return Err("strength is only valid with i2i-source-img (a pixel-seed source)".into());
+    if filled(&b.i2i_source_img).is_some() {
+        return Err("i2i-source-img is retired; send start-image, the start picture's Pan id".into());
+    }
+    if let Some(s) = b.strength {
+        if filled(&b.start_image).is_none() {
+            return Err("strength is only valid with start-image (the picture image-to-image starts from)".into());
+        }
+        if !(0.0..=1.0).contains(&s) {
+            return Err(format!("strength {s} is outside 0 to 1"));
+        }
     }
     match b.mode.as_str() {
         "compose_render_see" if filled(&b.conversation_chunk).or(filled(&b.chevron)).or(filled(&b.compose_text)).is_some() => Ok(Step::Compose),
@@ -142,11 +152,12 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
         ("prompt", &b.prompt), ("momentId", &b.moment_id), ("setId", &b.set_id), ("shotlistId", &b.shotlist_id),
         ("sessionId", &b.session_id), ("transcriptLine", &b.transcript_line), ("sharedBy", &b.shared_by),
         ("sharedAt", &b.shared_at), ("captionModel", &b.caption_model), ("dims", &b.dims),
-        ("renderServer", &b.render_server),
+        ("renderServer", &b.render_server), ("startImage", &b.start_image),
     ];
     for (k, v) in texts {
         if let Some(v) = filled(v) { obj.insert(k.into(), v.into()); }
     }
+    if let Some(s) = b.strength { obj.insert("strength".into(), s.into()); }
     let mut sets: Vec<String> = Vec::new();
     for name in b.set_ids.iter().flatten().map(|n| n.trim()).filter(|n| !n.is_empty()) {
         if filled(&b.set_id).map(str::trim) != Some(name) && !sets.iter().any(|s| s == name) {
@@ -251,5 +262,19 @@ mod tests {
         let xmp = crate::copia::build(&item, "m", &chrono::Utc::now().fixed_offset());
         assert_eq!(xmp.matches("&lt;pan/ImageSet/imported&gt;").count() + xmp.matches("<pan/ImageSet/imported>").count(), 1);
         assert_eq!(xmp.matches("&lt;pan/ImageSet/beach-trip&gt;").count() + xmp.matches("<pan/ImageSet/beach-trip>").count(), 1);
+    }
+
+    fn body(json: &str) -> super::Body { serde_json::from_str(json).unwrap() }
+
+    #[test]
+    fn start_image_rides_into_the_payload_and_strength_needs_it() {
+        let b = body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"<pan/Image/abcd1234>","strength":0.6}"#);
+        assert!(super::validate(&b).is_ok());
+        let obj = super::fold(&b);
+        assert_eq!(obj["startImage"], "<pan/Image/abcd1234>");
+        assert_eq!(obj["strength"], 0.6);
+        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","strength":0.6}"#)).is_err());
+        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","start-image":"x","strength":1.5}"#)).is_err());
+        assert!(super::validate(&body(r#"{"origin":"direct-prompt","mode":"render_see","prompt":"p","i2i-source-img":"x"}"#)).is_err());
     }
 }

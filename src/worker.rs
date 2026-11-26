@@ -46,7 +46,7 @@ pub(crate) fn check(resp: reqwest::blocking::Response, what: &str) -> Result<req
     if status.is_server_error() || status.as_u16() == 429 { Err(Failure::Bounce(msg)) } else { Err(Failure::Refused(msg)) }
 }
 
-fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value) -> Result<Vec<Vec<u8>>, Failure> {
+fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>) -> Result<Vec<Vec<u8>>, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let mut body = payload.get("settings").cloned().filter(|s| s.is_object()).unwrap_or_else(|| serde_json::json!({}));
@@ -61,6 +61,16 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
         return Err(Failure::Refused(format!("asks for {count} images; at most 4")));
     }
     body["prompt"] = prompt.into();
+    // image-to-image: the start picture comes from Pan; Iris's /render takes it
+    // as reference_b64 and sends forge an img2img. Without a sent strength,
+    // forge's own default denoising holds.
+    if let Some(start) = payload.get("startImage").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        let png = crate::clip::fetch_still(cfg, http, start, token)?;
+        body["reference_b64"] = base64::engine::general_purpose::STANDARD.encode(png).into();
+        if let Some(s) = payload.get("strength").and_then(|v| v.as_f64()) {
+            body["denoising_strength"] = s.into();
+        }
+    }
     if count > 1 && from_settings == 1 {
         body["batch_size"] = count.into();
     }
@@ -281,7 +291,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
         // Render.
         match soul.claim(Process::Image, Step::Render, name) {
             Ok(Some(item)) => {
-                let rendered = render(cfg, http, &item.payload);
+                let rendered = render(cfg, http, &item.payload, soul.token(&item.id).as_deref());
                 match &rendered {
                     Ok(_) => crate::status::image_answer(true, None),
                     Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),

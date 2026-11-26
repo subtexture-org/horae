@@ -153,6 +153,15 @@ pub struct ImagePayload {
     /// The Pan ImageSet the pictures join.
     #[schema(example = "my-set")]
     pub set_id: Option<String>,
+    /// More Pan ImageSets the pictures join, as bare names.
+    pub set_ids: Option<Vec<String>>,
+    /// image-to-image: the start picture's Pan id (bare or `<pan/Image/{id}>`). horaed reads it
+    /// from Pan, sends it to Iris's /render as reference_b64, and links the new pictures to it.
+    #[schema(example = "<pan/Image/gtoquhei>")]
+    pub start_image: Option<String>,
+    /// How far image-to-image moves from the start picture, 0 to 1 (denoising_strength);
+    /// forge's default when not sent.
+    pub strength: Option<f64>,
 }
 
 /// `payload` of a new item with `"process": "clip"`. Send the start still's

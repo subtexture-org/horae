@@ -105,6 +105,9 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     if let Some(set) = item.payload.get("setId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         joins.push(format!("<pan/ImageSet/{set}>"));
     }
+    if let Some(src) = item.payload.get("startImage").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        joins.push(format!("<pan/Image/{}>", crate::clip::still_id(src)));
+    }
     for set in item.payload.get("setIds").and_then(|v| v.as_array()).into_iter().flatten()
         .filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
         let b = format!("<pan/ImageSet/{set}>");

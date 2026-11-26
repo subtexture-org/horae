@@ -78,12 +78,12 @@ fn text<'a>(p: &'a serde_json::Value, k: &str) -> Option<&'a str> {
 /// A still from the soul's pand store, by its short address.
 /// A still's Pan id, from either its bare id (`ayljxh5u`) or an address
 /// (`<pan/Image/ayljxh5u>`, or the full https form): the last segment.
-fn still_id(address: &str) -> &str {
+pub(crate) fn still_id(address: &str) -> &str {
     let a = address.trim().trim_start_matches('<').trim_end_matches('>');
     a.rsplit('/').next().unwrap_or(a)
 }
 
-fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>) -> Result<Vec<u8>, Failure> {
+pub(crate) fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>) -> Result<Vec<u8>, Failure> {
     let id = still_id(address);
     let url = format!("{}/pan/media/{}", cfg.pan_url.trim_end_matches('/'), urlencode(id));
     let resp = as_caller(token, "still", || http.get(&url).timeout(FETCH_TIMEOUT))?;
