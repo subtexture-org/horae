@@ -1,5 +1,5 @@
 //! horae — the command line. `horae start` brings everything up, `horae stop`
-//! takes everything down. `horae query <name>` runs a stored query and
+//! takes everything down. `horae query '<id>'` runs a stored query and
 //! `horae sparql "<text>"` runs SPARQL you type, both against the calling
 //! soul's queue (stored-query spec, goodlux, 2026-11-27).
 
@@ -56,14 +56,15 @@ fn stop() -> Result<(), String> {
 const HELP: &str = "\
 horae: the Rust Horae's command line.
 
-  query <name> runs a stored query: a Query document saved in your soul or
+  query '<id>' runs a stored query: a Query document saved in your soul or
   delivered by a kit. sparql \"<text>\" runs SPARQL you type.
+  The id is the query's own, brackets included: '<soul/Query/recent>'.
 
 usage:
   horae start                                 start horaed
   horae stop                                  stop horaed
-  horae query                                 list your stored queries (name, service, title)
-  horae query <name> [name=value ...] [--json]
+  horae query                                 list your stored queries (id, service, title)
+  horae query '<id>' [name=value ...] [--json]
                                               run a stored horae query against your queue
   horae sparql \"<sparql text>\" [--json]       run SPARQL text against your queue (- reads standard input)
 
@@ -116,7 +117,7 @@ fn gitlexd_url() -> String {
     std::env::var("GITLEXD_URL").unwrap_or_else(|_| "http://127.0.0.1:7880".into())
 }
 
-/// SPARQL text, not a name: a name is one word.
+/// SPARQL text, not an id: an id is one word.
 fn looks_like_sparql(s: &str) -> bool {
     let t = s.trim();
     t.chars().any(char::is_whitespace) || t.contains('{') || t.contains('?')
@@ -184,7 +185,7 @@ fn gitlexd_error(code: reqwest::StatusCode, body: &str) -> String {
     let why = serde_json::from_str::<serde_json::Value>(body).ok()
         .and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| body.trim().to_string());
     if why.is_empty() && code == reqwest::StatusCode::NOT_FOUND {
-        return "gitlexd has no stored-query route yet (POST /git-lex/{org}/{store}/query/{name}); it needs a newer gitlexd".into();
+        return "gitlexd has no stored-query route yet (POST /git-lex/{org}/{store}/query); it needs a newer gitlexd".into();
     }
     format!("gitlexd refused ({code}): {}", if why.is_empty() { "no reason given" } else { &why })
 }
@@ -194,8 +195,8 @@ fn query(args: &[String]) -> Result<(), String> {
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
     let (org, st) = store()?;
     let token = token();
-    let Some((name, params)) = rest.split_first() else {
-        // No name: list the caller's stored queries.
+    let Some((id, params)) = rest.split_first() else {
+        // No id: list the caller's stored queries.
         let url = format!("{}/git-lex/{org}/{st}/query", gitlexd_url());
         let resp = authed(client()?.get(&url), &token).send().map_err(|e| format!("no answer from gitlexd at {url}: {e}"))?;
         let code = resp.status();
@@ -205,12 +206,12 @@ fn query(args: &[String]) -> Result<(), String> {
         if json { println!("{v}"); return Ok(()); }
         let list = v.get("queries").unwrap_or(&v);
         for q in list.as_array().into_iter().flatten() {
-            println!("{}\t{}\t{}", q["name"].as_str().unwrap_or("?"), q["service"].as_str().unwrap_or("(no service)"), q["title"].as_str().unwrap_or(""));
+            println!("{}\t{}\t{}", q["id"].as_str().unwrap_or("?"), q["service"].as_str().unwrap_or("(no service)"), q["title"].as_str().unwrap_or(""));
         }
         return Ok(());
     };
-    if looks_like_sparql(name) {
-        return Err("That is SPARQL text. `query` runs a stored query by name; run text with `horae sparql`.".into());
+    if looks_like_sparql(id) {
+        return Err("That is SPARQL text. `query` runs a stored query by its id; run text with `horae sparql`.".into());
     }
     let mut bound = serde_json::Map::new();
     for p in params {
@@ -219,8 +220,9 @@ fn query(args: &[String]) -> Result<(), String> {
         };
         bound.insert(k.to_string(), v.into());
     }
-    let url = format!("{}/git-lex/{org}/{st}/query/{}", gitlexd_url(), name.replace('%', "%25").replace('/', "%2F"));
-    let resp = authed(client()?.post(&url).json(&serde_json::json!({ "params": bound })), &token)
+    // Bare names are refused by gitlexd, in words that say how to write the id.
+    let url = format!("{}/git-lex/{org}/{st}/query", gitlexd_url());
+    let resp = authed(client()?.post(&url).json(&serde_json::json!({ "id": id, "params": bound })), &token)
         .send().map_err(|e| format!("no answer from gitlexd at {url}: {e}"))?;
     let code = resp.status();
     let body = resp.text().map_err(|e| e.to_string())?;
@@ -231,7 +233,7 @@ fn query(args: &[String]) -> Result<(), String> {
         return Err("This query has no service. Add `soul.Query.service: \"horae\"` (or the service it is for) to its frontmatter.".into());
     }
     if service != "horae" {
-        return Err(format!("This query runs against {service}. Horae runs only horae queries.\nRun it with: syrinx query {name}"));
+        return Err(format!("This query runs against {service}. Horae runs only horae queries.\nRun it with: syrinx query '{id}'"));
     }
     let text = q["sparql"].as_str().filter(|t| !t.trim().is_empty()).ok_or("gitlexd sent no sparql for this query")?;
     run_sparql(text, json)

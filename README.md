@@ -16,13 +16,15 @@ then done.
     cargo build --release
     horae start     # brings up horaed, the daemon
     horae stop      # takes it down
-    horae query <name> [name=value ...] [--json]   # runs a stored query
+    horae query '<id>' [name=value ...] [--json]   # runs a stored query
     horae sparql "<sparql text>" [--json]          # runs SPARQL you type
 
 `query <name>` runs a stored query: a Query document saved in your soul or
 delivered by a kit, fetched through gitlexd with its parameters filled in.
 Horae runs only queries whose service is `horae`. Any other is refused, and
-the refusal names `syrinx query <name>`. `query` with no name lists your
+the refusal names `syrinx query '<id>'`. A stored query is named by its id
+exactly as stored, brackets included and quoted: `horae query
+'<soul/Query/recent>'`. `query` with no id lists your
 stored queries. `sparql "<text>"` runs SPARQL you type (`-` reads standard
 input). Both ask the queue of the soul you are standing in.
 
