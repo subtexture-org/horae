@@ -219,7 +219,7 @@ fn query(args: &[String]) -> Result<(), String> {
         };
         bound.insert(k.to_string(), v.into());
     }
-    let url = format!("{}/git-lex/{org}/{st}/query/{name}", gitlexd_url());
+    let url = format!("{}/git-lex/{org}/{st}/query/{}", gitlexd_url(), name.replace('%', "%25").replace('/', "%2F"));
     let resp = authed(client()?.post(&url).json(&serde_json::json!({ "params": bound })), &token)
         .send().map_err(|e| format!("no answer from gitlexd at {url}: {e}"))?;
     let code = resp.status();
