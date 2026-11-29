@@ -9,8 +9,7 @@
 //!
 //! The graph is m3rc's LTX-2.5 text-to-video template (`workflows/`) with
 //! selkie's image-to-video wiring, ported from her Sketchbook scripts: one
-//! start still and a sentence, nothing more (goodlux, 2026-11-21: no end
-//! stills or keyframes). The sentence goes to the renderer exactly as written.
+//! start still and a sentence, nothing more: no end stills or keyframes. The sentence goes to the renderer exactly as written.
 //!
 //! No clip server answering (503 from Arke) puts the item back in line with
 //! no attempt used, so a renderer that goes away never fails the queue; work
@@ -26,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The image-to-video workflow, in ComfyUI's API format, as Selkie's sender
-/// posted it (goodlux, 2026-11-21). Workflow files live in workflows/. Per
+/// posted it. Workflow files live in workflows/. Per
 /// clip horaed sets four inputs and nothing else: 405:376 the prompt, i1 the
 /// uploaded still, 405:339 the seed, 409 the aspect ratio. The workflow sizes
 /// and centre-crops the still itself in both stages, so it is uploaded as it is.
@@ -170,7 +169,7 @@ fn note_file(soul: &Soul, id: &str, server: &str, filename: &str, subfolder: &st
 
 /// Delete, on their clip servers, the files this clip left there: the
 /// uploaded still and the finished video. Called only once Pan has the clip
-/// (goodlux, 2026-11-21: horaed knows it landed, so horaed cleans up). Best
+/// (horaed knows it landed, so horaed cleans up). Best
 /// effort: a 404 means already gone; a server without the delete route yet,
 /// or any other trouble, is logged and the file stays listed, never failing
 /// the delivery. What is deleted is marked `"deleted": true`.
@@ -337,8 +336,7 @@ fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serd
 
 /// Link the start still to the clip made from it: relatedToId
 /// <pan/Video/{id}> on the still's Pan record, added beside its other links
-/// (goodlux, 2026-11-21: the clip names its still, and now the still names
-/// its clip). Setting it again is harmless, so a retried delivery is safe.
+/// (the clip names its still, and the still names its clip). Setting it again is harmless, so a retried delivery is safe.
 fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
     let Some(still) = text(p, "startImage") else { return Ok(()) };
     let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(still)));
@@ -349,7 +347,7 @@ fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &s
 }
 
 /// Render one clip, if one is waiting. Never delivers: a slow or stuck pand
-/// must not stop the clip servers (goodlux, 2026-11-21).
+/// must not stop the clip servers.
 fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
     for soul in &crate::soul::by_next(souls, Process::Clip, Step::Render) {
         match soul.claim(Process::Clip, Step::Render, name) {

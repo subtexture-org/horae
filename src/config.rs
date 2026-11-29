@@ -29,8 +29,7 @@ pub struct Config {
     /// `~/.lex/identity/jwks.json`; `off` checks nothing.
     pub identity: String,
     /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
-    /// horaed learns which souls it serves; horaed keeps no list of its own
-    /// (goodlux, 2026-11-20).
+    /// horaed learns which souls it serves; horaed keeps no list of its own.
     pub syrinx_url: String,
 }
 

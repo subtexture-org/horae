@@ -35,7 +35,7 @@ chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
 base64 = "0.22"
 axum = "0.8"
-# Reading and cropping a clip's start still to its LTX ratio (goodlux, 2026-11-21).
+# Reading and cropping a clip's start still to its LTX ratio.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # The interface spec, served as Swagger like pand's: /horae/swagger-ui, /horae/api-docs/openapi.json.
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }

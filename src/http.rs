@@ -116,7 +116,7 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
     match app.keyring.identify(authorization, now) {
         Ok(caller) => {
             // The token itself, kept only when it checked out: horaed passes
-            // it on to pand with the delivery (goodlux, 2026-11-20).
+            // it on to pand with the delivery.
             let token = caller.as_ref().and(authorization).and_then(|a| a.strip_prefix("Bearer ")).map(|t| t.trim().to_string());
             req.extensions_mut().insert(Seen(caller, token));
             next.run(req).await

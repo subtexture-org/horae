@@ -1,7 +1,7 @@
 //! horae — the command line. `horae start` brings everything up, `horae stop`
 //! takes everything down. `horae query '<id>'` runs a stored query and
 //! `horae sparql "<text>"` runs SPARQL you type, both against the calling
-//! soul's queue (stored-query spec, goodlux, 2026-11-27).
+//! soul's queue.
 
 use std::fs;
 use std::process::{Command, Stdio};

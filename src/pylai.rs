@@ -15,7 +15,7 @@
 //! Priority is the door's, derived from (origin, mode, shotlist-id); one a
 //! caller sends is ignored and logged. The caller's copia origin is kept in
 //! `payload.copiaOrigin`, because that word is what the picture carries;
-//! horae:origin gets its nearest of the four ruled words.
+//! horae:origin gets its nearest of the four fixed words.
 
 use crate::copia;
 use crate::http::{find_soul, App, Seen};

@@ -3,8 +3,7 @@
 //! Iris reports the clip servers (GET /gen/ltx) but not the picture servers:
 //! Forge's state reaches horaed only as the answer to each POST /render. So
 //! the picture side of the health answer is the last thing a render said,
-//! with its time, never a guess (goodlux, 2026-11-23: show what is queued,
-//! when the last one rendered, and what servers are up).
+//! with its time, never a guess.
 
 use chrono::{DateTime, FixedOffset};
 use std::sync::Mutex;
