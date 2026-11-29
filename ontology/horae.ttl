@@ -4,66 +4,11 @@
 @prefix rdfs:       <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:        <http://www.w3.org/2001/XMLSchema#> .
 
-# =============================================================================
-# HORAE ONTOLOGY — the async work queue's ontology
-# =============================================================================
-# What the Rust Horae (repolex-ai/horae2) records about each queued async item.
-# Code implements this ontology; it never adds undeclared predicates to it.
-#
-# Layering (same discipline as Pan and Ravel):
-#   - Own namespace (`horae:*`) in stored data — zero `subtexture:*` IRIs stored.
-#   - Two classes only: `horae:NamedGraph` (under `subtexture:NamedGraph` and
-#     `subtexture:DefaultGraph`) and `horae:QueueItem` (under `subtexture:Thing`).
-#   - Six universal Thing fields (`id`, `title`, `description`, `createdDate`,
-#     `updatedDate`, `relatedToId`) and three graph-access fields (`owner`,
-#     `visibility`, `readableBy`) bridged to their `subtexture:*` twins via
-#     `owl:equivalentProperty` so `calamus` rewrites base queries cleanly.
-#   - Graph-only: `horaed` writes every statement into `<soul>/.horae/_ignore/oxigraph`
-#     inside `<horae/NamedGraph/horae>` (`https://repolex.ai/{squad}/{user}/horae/NamedGraph/horae`);
-#     nothing is authored as markdown (`git-lex:foldered` is never used).
-#
-# CHANGELOG
-# -----------------------------------------------------------------------------
-# v0.1.0 (2026-11-19, ruled by goodlux; designed with nomia & tr1pl3x): FIRST RELEASE.
-#   (1) Two classes:
-#       + `horae:NamedGraph` (`⊑ subtexture:NamedGraph , subtexture:DefaultGraph`),
-#         described in the store's unnamed graph with `horae:owner`,
-#         `horae:visibility` (`"private"`), and `horae:readableBy`.
-#       + `horae:QueueItem` (`⊑ subtexture:Thing`) — one universal envelope for
-#         every async job in Horae (`process` enum: `image`, `clip`, `dream`),
-#         with job-specific inputs and multi-step checkpoints carried in JSON
-#         `horae:payload` and current pipeline stage in `horae:step` (`compose`,
-#         `render`, `deliver`).
-#   (2) Six universal `subtexture:Thing` bridges on `horae:QueueItem`: `id`,
-#       `title`, `description`, `createdDate`, `updatedDate`, `relatedToId`.
-#   (3) Queue control fields on `horae:QueueItem`:
-#       + `horae:process` (`image` | `clip` | `dream`)
-#       + `horae:status` (`queued` | `running` | `completed` | `failed` | `cancelled`)
-#       + `horae:step` (`compose` | `render` | `deliver`)
-#       + `horae:origin` (`direct` | `conversational` | `chevron` | `import`)
-#       + `horae:priority`, `horae:claimedDate`, `horae:claimedBy`,
-#         `horae:attempts`, `horae:lastError`, `horae:payload`.
-#   DELIBERATELY NOT DONE (ruled by goodlux):
-#     - No per-job subclasses (`RenderRequest`, `ClipRequest`, `DreamRequest`)
-#       and no `DreamStage` workflow nodes in the graph (`process` + `step` +
-#       `payload` keep the ontology fixed as new workflows arrive).
-#     - No custom `*Id` edge properties (`makerId`, `viaId`, `setId`,
-#       `startImageId`, `resultId`): every cross-entity link uses
-#       `horae:relatedToId` (the two-condition typed-edge law), and anyone
-#       authorized to write to a soul's queue may edit/cancel items in it (no dibs).
-#     - No ambiguous `"made"` status word: an item whose render finished while
-#       Pan is unreachable sits at `status = "queued"`, `step = "deliver"`.
-# =============================================================================
-
 <https://repolex.ai/ontology/horae> a owl:Ontology ;
     rdfs:label "Horae Ontology" ;
     rdfs:comment "Async work-queue ontology for Horae: queued items, status, pipeline step, priority, origin, and JSON payload." ;
     owl:imports <https://repolex.ai/ontology/subtexture> ;
     owl:versionInfo "0.1.0" .
-
-# -----------------------------------------------------------------------------
-# 1. CLASSES
-# -----------------------------------------------------------------------------
 
 horae:NamedGraph a owl:Class ;
     rdfs:subClassOf subtexture:NamedGraph , subtexture:DefaultGraph ;
@@ -74,10 +19,6 @@ horae:QueueItem a owl:Class ;
     rdfs:subClassOf subtexture:Thing ;
     rdfs:label "Queue item" ;
     rdfs:comment "One queued async work item in Horae (image, clip, or dream), carrying its queue envelope in the graph and job-specific inputs/checkpoints in payload." .
-
-# -----------------------------------------------------------------------------
-# 2. NAMED GRAPH ACCESS METADATA — bridged to subtexture 0.6.0
-# -----------------------------------------------------------------------------
 
 horae:owner a owl:ObjectProperty ;
     owl:equivalentProperty subtexture:owner ;
@@ -99,10 +40,6 @@ horae:readableBy a owl:ObjectProperty ;
     rdfs:comment "A Soul or squad Thing permitted to read this Horae graph when visibility is 'shared'; multi-valued." ;
     rdfs:domain horae:NamedGraph ;
     rdfs:range subtexture:Thing .
-
-# -----------------------------------------------------------------------------
-# 3. UNIVERSAL THING BRIDGES ON QueueItem — bridged to subtexture
-# -----------------------------------------------------------------------------
 
 horae:id a owl:ObjectProperty ;
     owl:equivalentProperty subtexture:id ;
@@ -145,10 +82,6 @@ horae:relatedToId a owl:ObjectProperty ;
     rdfs:comment "Related Things (`<copia/Moment/{id}>`, `<pan/Image/{id}>`, `<pan/Video/{id}>`, `<pan/VideoSet/{id}>`, `<copia/Dream/{id}>`); multi-valued." ;
     rdfs:domain horae:QueueItem ;
     rdfs:range subtexture:Thing .
-
-# -----------------------------------------------------------------------------
-# 4. QUEUE ENVELOPE FIELDS ON QueueItem
-# -----------------------------------------------------------------------------
 
 horae:ProcessValue a rdfs:Datatype ;
     owl:oneOf ( "image" "clip" "dream" ) .
@@ -221,10 +154,6 @@ horae:payload a owl:DatatypeProperty ;
     rdfs:comment "JSON object holding job-specific inputs and intermediate step checkpoints so retries resume at step." ;
     rdfs:domain horae:QueueItem ;
     rdfs:range xsd:string .
-
-# -----------------------------------------------------------------------------
-# 5. CARDINALITY
-# -----------------------------------------------------------------------------
 
 horae:NamedGraph rdfs:subClassOf
     [ a owl:Restriction ; owl:onProperty horae:owner      ; owl:maxCardinality 1 ] ,
