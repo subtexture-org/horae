@@ -456,13 +456,13 @@ fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
 
 /// Clip threads: one that only delivers, and up to `clip_workers` that only
 /// render, as many of them working as `slots` allows.
-pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
+pub fn spawn(cfg: Config, souls: crate::soul::Souls) {
     if cfg.deliver {
         let (cfg, souls) = (cfg.clone(), souls.clone());
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let (worked, bounced) = deliver_pass(&cfg, &http, &souls, "clip/deliver");
+                let (worked, bounced) = deliver_pass(&cfg, &http, &souls.list(), "clip/deliver");
                 if bounced { std::thread::sleep(BACKOFF); } else if !worked { std::thread::sleep(IDLE); }
             }
         });
@@ -474,7 +474,7 @@ pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
             let name = format!("clip/{}", n + 1);
             loop {
                 if n >= slots(&cfg, &http) { std::thread::sleep(IDLE); continue; }
-                let (worked, bounced) = render_pass(&cfg, &http, &souls, &name);
+                let (worked, bounced) = render_pass(&cfg, &http, &souls.list(), &name);
                 if bounced { std::thread::sleep(BACKOFF.max(Duration::from_secs(15))); } else if !worked { std::thread::sleep(IDLE); }
             }
         });

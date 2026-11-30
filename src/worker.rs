@@ -14,7 +14,7 @@
 use crate::config::Config;
 use crate::copia;
 use crate::item::{now, Process, QueueItem, Status, Step};
-use crate::soul::Soul;
+use crate::soul::{Soul, Souls};
 use base64::Engine;
 use std::sync::Arc;
 use std::time::Duration;
@@ -371,12 +371,12 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
     (false, false)
 }
 
-pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
+pub fn spawn(cfg: Config, souls: Souls) {
     crate::clip::spawn(cfg.clone(), souls.clone());
     // The file drop: requests written straight into a soul's files/.
     let watched = souls.clone();
     std::thread::spawn(move || loop {
-        for soul in &watched {
+        for soul in &watched.list() {
             if let Err(e) = soul.pickup() {
                 eprintln!("horaed: file drop scan failed in {}: {e}", soul.root.display());
             }
@@ -392,7 +392,7 @@ pub fn spawn(cfg: Config, souls: Vec<Arc<Soul>>) {
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let (worked, bounced) = pass(&cfg, &http, &souls, &name, delivering);
+                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering);
                 if bounced {
                     std::thread::sleep(BACKOFF);
                 } else if !worked {

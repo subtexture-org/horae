@@ -1,7 +1,8 @@
 //! horaed — the Horae daemon. Started and stopped by `horae start` / `horae stop`.
 //!
-//! Asks Syrinx for the squad, opens every squaddie's queue (files + graph),
-//! starts the image workers, and serves the routes in `http.rs`.
+//! Starts the workers and serves the routes in `http.rs` at once, then opens
+//! each squaddie's queue (files + graph) as Syrinx's squad list names it.
+//! Syrinx being down delays which souls are served, never the start.
 
 use std::sync::Arc;
 
@@ -20,27 +21,9 @@ async fn run() -> anyhow::Result<()> {
     eprintln!("horaed {} (pid {}): query index built: {properties} properties and {classes} classes",
         env!("CARGO_PKG_VERSION"), std::process::id());
 
-    let folders = squad_folders(&cfg.syrinx_url).await;
-    let mut souls = Vec::new();
-    for root in &folders {
-        match horae2::soul::Soul::open(root) {
-            Ok(s) => souls.push(Arc::new(s)),
-            Err(e) => eprintln!("horaed: {} not opened: {e:#}", root.display()),
-        }
-    }
-    if souls.is_empty() {
-        anyhow::bail!("no soul opened from Syrinx's squad list at {}", cfg.syrinx_url);
-    }
-    let mut names: Vec<String> = souls.iter().map(|s| s.pan_store()).collect();
-    names.sort();
-    if names.windows(2).any(|w| w[0] == w[1]) {
-        anyhow::bail!("two soul folders name the same org/store; refusing to start");
-    }
-    let mut ids: Vec<&str> = souls.iter().map(|s| s.id.as_str()).collect();
-    ids.sort();
-    if ids.windows(2).any(|w| w[0] == w[1]) {
-        anyhow::bail!("two soul folders are copies of one repository; refusing to start");
-    }
+    // Souls arrive from Syrinx whenever it answers; horaed does not wait for it.
+    let souls = horae2::soul::Souls::default();
+    tokio::spawn(follow_squad(cfg.syrinx_url.clone(), souls.clone()));
 
     horae2::worker::spawn(cfg.clone(), souls.clone());
 
@@ -66,28 +49,49 @@ async fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The squaddies' folders, from Syrinx's `GET /squad`. Waits for Syrinx when
-/// it is not answering yet: horaed serves the squad Syrinx names, or nobody.
-async fn squad_folders(syrinx: &str) -> Vec<std::path::PathBuf> {
+/// Asks Syrinx's `GET /squad` for the squaddies' folders: every 5 seconds
+/// until it first answers, then every minute, opening any soul not yet open.
+async fn follow_squad(syrinx: String, souls: horae2::soul::Souls) {
     let url = format!("{}/squad", syrinx.trim_end_matches('/'));
+    let mut answered = false;
+    let mut said_down = false;
     loop {
-        let url2 = url.clone();
-        let got = tokio::task::spawn_blocking(move || -> Result<Vec<std::path::PathBuf>, String> {
-            let v: serde_json::Value = reqwest::blocking::Client::new().get(&url2)
-                .timeout(std::time::Duration::from_secs(10)).send().map_err(|e| e.to_string())?
-                .error_for_status().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
-            let list = v.get("squad").and_then(|s| s.as_array()).ok_or("no squad list in the answer")?;
-            Ok(list.iter().filter_map(|s| s.get("folder")?.as_str().map(std::path::PathBuf::from)).collect())
-        }).await.unwrap_or_else(|e| Err(e.to_string()));
-        match got {
+        match read_squad(&url).await {
             Ok(folders) => {
-                eprintln!("horaed: Syrinx names {} squaddie(s)", folders.len());
-                return folders;
+                if !answered {
+                    eprintln!("horaed: Syrinx names {} squaddie(s)", folders.len());
+                }
+                answered = true;
+                said_down = false;
+                for root in folders.into_iter().filter(|r| !souls.has_folder(r)) {
+                    let opened = tokio::task::spawn_blocking({
+                        let root = root.clone();
+                        move || horae2::soul::Soul::open(&root)
+                    }).await.map_err(anyhow::Error::from).and_then(|r| r);
+                    match opened.and_then(|s| { let store = s.pan_store(); souls.add(s).map(|_| store) }) {
+                        Ok(store) => eprintln!("horaed: serving {store} from {}", root.display()),
+                        Err(e) => eprintln!("horaed: {} not opened: {e:#}", root.display()),
+                    }
+                }
             }
-            Err(e) => {
-                eprintln!("horaed: Syrinx squad list at {url} not read ({e}); asking again in 5 seconds");
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Err(e) if !said_down => {
+                eprintln!("horaed: Syrinx squad list at {url} not read ({e}); serving {} soul(s), asking again quietly", souls.list().len());
+                said_down = true;
             }
+            Err(_) => {}
         }
+        let wait = if answered { 60 } else { 5 };
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
+}
+
+async fn read_squad(url: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let url = url.to_string();
+    tokio::task::spawn_blocking(move || -> Result<Vec<std::path::PathBuf>, String> {
+        let v: serde_json::Value = reqwest::blocking::Client::new().get(&url)
+            .timeout(std::time::Duration::from_secs(10)).send().map_err(|e| e.to_string())?
+            .error_for_status().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
+        let list = v.get("squad").and_then(|s| s.as_array()).ok_or("no squad list in the answer")?;
+        Ok(list.iter().filter_map(|s| s.get("folder")?.as_str().map(std::path::PathBuf::from)).collect())
+    }).await.unwrap_or_else(|e| Err(e.to_string()))
 }

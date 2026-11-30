@@ -327,3 +327,35 @@ pub fn by_next(souls: &[std::sync::Arc<Soul>], process: Process, step: Step) -> 
     keyed.sort_by_key(|(k, _)| *k);
     keyed.into_iter().map(|(_, s)| s).collect()
 }
+
+/// Every soul this horaed serves. It starts empty and grows as Syrinx names
+/// souls, so horaed starts, answers and works whether or not Syrinx is up.
+/// Readers take a snapshot with `list`; a soul once opened stays open.
+#[derive(Clone, Default)]
+pub struct Souls(std::sync::Arc<std::sync::RwLock<Vec<std::sync::Arc<Soul>>>>);
+
+impl Souls {
+    pub fn list(&self) -> Vec<std::sync::Arc<Soul>> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether a soul from this repository is already open.
+    pub fn has_folder(&self, root: &Path) -> bool {
+        self.list().iter().any(|s| s.root == root)
+    }
+
+    /// Adds an opened soul. Refuses a second copy of a repository already
+    /// open, or a second folder naming an org/store already served: either
+    /// would split one queue in two.
+    pub fn add(&self, soul: Soul) -> Result<()> {
+        let mut all = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(o) = all.iter().find(|s| s.id == soul.id) {
+            anyhow::bail!("{} is a copy of the repository already open at {}", soul.root.display(), o.root.display());
+        }
+        if let Some(o) = all.iter().find(|s| s.pan_store() == soul.pan_store()) {
+            anyhow::bail!("{} names the store {}, already served from {}", soul.root.display(), soul.pan_store(), o.root.display());
+        }
+        all.push(std::sync::Arc::new(soul));
+        Ok(())
+    }
+}

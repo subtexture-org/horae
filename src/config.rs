@@ -30,6 +30,7 @@ pub struct Config {
     pub identity: String,
     /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
     /// horaed learns which souls it serves; horaed keeps no list of its own.
+    /// horaed starts without it and adds souls when it answers.
     pub syrinx_url: String,
 }
 

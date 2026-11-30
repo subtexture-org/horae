@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub struct App {
-    pub souls: Vec<Arc<Soul>>,
+    pub souls: crate::soul::Souls,
     pub index: calamus::Index,
     pub keyring: tessera::Keyring,
     pub started: DateTime<FixedOffset>,
@@ -44,12 +44,12 @@ fn error(code: StatusCode, msg: impl ToString) -> Response {
 
 /// A store by its two names, and only by them (Standard, section 1).
 pub fn find_soul(app: &App, org: &str, store: &str) -> Option<Arc<Soul>> {
-    app.souls.iter().find(|s| s.org == org && s.name == store).cloned()
+    app.souls.list().iter().find(|s| s.org == org && s.name == store).cloned()
 }
 
 fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Response> {
     find_soul(app, org, store).ok_or_else(|| {
-        let known: Vec<String> = app.souls.iter().map(|s| s.pan_store()).collect();
+        let known: Vec<String> = app.souls.list().iter().map(|s| s.pan_store()).collect();
         error(StatusCode::NOT_FOUND, format!("no store {org}/{store}; stores here: {}", known.join(", ")))
     })
 }
@@ -141,13 +141,13 @@ async fn whoami(State(app): State<Shared>, axum::Extension(seen): axum::Extensio
 
 #[utoipa::path(get, path = "/horae/health", tag = "meta", responses((status = 200, body = crate::api::HealthResponse)))]
 async fn health(State(app): State<Shared>) -> Response {
-    let stores: Vec<_> = app.souls.iter().map(|s| serde_json::json!({
+    let stores: Vec<_> = app.souls.list().iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "counts": s.counts(),
     })).collect();
     let work = |p: Process| {
         let mut waiting: std::collections::BTreeMap<&str, usize> = Default::default();
         let mut last = None;
-        for s in &app.souls {
+        for s in &app.souls.list() {
             let (w, l) = s.work(p);
             for (k, n) in w { *waiting.entry(k).or_insert(0) += n; }
             last = last.max(l);
@@ -187,7 +187,7 @@ async fn health(State(app): State<Shared>) -> Response {
 
 #[utoipa::path(get, path = "/horae/stores", tag = "meta", description = "Every store this horaed serves.", responses((status = 200, body = Vec<crate::api::StoreInfo>)))]
 async fn stores(State(app): State<Shared>) -> Response {
-    Json(app.souls.iter().map(|s| serde_json::json!({
+    Json(app.souls.list().iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "base": s.base, "folder": s.root,
         "as_of": { "loaded": app.started.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
     })).collect::<Vec<_>>()).into_response()
