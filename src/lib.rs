@@ -7,6 +7,7 @@ pub mod api;
 pub mod clip;
 pub mod config;
 pub mod copia;
+pub mod gate;
 pub mod http;
 pub mod item;
 pub mod pylai;

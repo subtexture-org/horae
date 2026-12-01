@@ -174,12 +174,13 @@ async fn health(State(app): State<Shared>) -> Response {
         "images": work(Process::Image),
         "clips": work(Process::Clip),
         "imageServers": {
-            "note": "Iris does not list picture servers; this is the last answer a render got",
+            "gate": crate::gate::PICTURES.report(),
             "lastAnswer": crate::status::last_image_answer(),
         },
         "clipServers": {
             "available": up.len(), "up": up, "known": all,
             "source": if clip_servers.is_some() { "Iris GET /gen/ltx" } else { "Iris GET /gen/ltx did not answer" },
+            "gate": crate::gate::CLIPS.report(),
         },
         "stores": stores,
     })).into_response()
