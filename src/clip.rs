@@ -11,9 +11,9 @@
 //! selkie's image-to-video wiring, ported from her Sketchbook scripts: one
 //! start still and a sentence, nothing more: no end stills or keyframes. The sentence goes to the renderer exactly as written.
 //!
-//! No clip server up: nothing is claimed (see `gate.rs`), so the clips wait
-//! untouched and resume by themselves when Iris shows a server up. A 503 from
-//! Arke mid-way puts the item back in line with no attempt used. A clip past `clip_timeout_secs` is
+//! No clip server answering (503 from Arke) puts the item back in line with
+//! no attempt used, so a renderer that goes away never fails the queue; work
+//! resumes by itself when one returns. A clip past `clip_timeout_secs` is
 //! interrupted on its server and counts one attempt. A finished clip is kept
 //! in the spool until pand's receipt, so it is never rendered twice.
 
@@ -372,12 +372,7 @@ fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul
                         }
                         false
                     }
-                    Err(f) => {
-                        if let Failure::Bounce(m) = &f {
-                            if crate::gate::no_server(m) { crate::gate::CLIPS.close(m, || crate::worker::waiting(souls, Process::Clip)); }
-                        }
-                        fail(cfg, soul, &item.id, Step::Render, f)
-                    }
+                    Err(f) => fail(cfg, soul, &item.id, Step::Render, f),
                 };
                 return (true, bounced);
             }
@@ -442,6 +437,23 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
     (false, false)
 }
 
+/// How many clips to have on the clip servers at once: two per server that
+/// answers, one rendering and one waiting behind it, so a server goes
+/// straight from one clip to the next. Asked of Iris at most every 30 s.
+fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, n)) = *seen { if at.elapsed() < Duration::from_secs(30) { return n; } }
+    let up = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
+        .and_then(|r| r.json::<serde_json::Value>().ok())
+        .and_then(|v| v.get("servers").and_then(|s| s.as_object()).map(|s| s.values().filter(|x| x["up"] == true).count()))
+        .unwrap_or(1);
+    let n = (2 * up).max(1);
+    *seen = Some((Instant::now(), n));
+    n
+}
+
 /// Clip threads: one that only delivers, and up to `clip_workers` that only
 /// render, as many of them working as `slots` allows.
 pub fn spawn(cfg: Config, souls: crate::soul::Souls) {
@@ -461,13 +473,8 @@ pub fn spawn(cfg: Config, souls: crate::soul::Souls) {
             let http = reqwest::blocking::Client::new();
             let name = format!("clip/{}", n + 1);
             loop {
-                // Two clips per clip server that is up: one rendering and one
-                // waiting behind it, so a server goes straight from one clip to
-                // the next. No server up: nothing is claimed.
-                let list = souls.list();
-                let up = crate::gate::CLIPS.up(&cfg.render_url, &http, || crate::worker::waiting(&list, Process::Clip));
-                if n >= 2 * up { std::thread::sleep(IDLE); continue; }
-                let (worked, bounced) = render_pass(&cfg, &http, &list, &name);
+                if n >= slots(&cfg, &http) { std::thread::sleep(IDLE); continue; }
+                let (worked, bounced) = render_pass(&cfg, &http, &souls.list(), &name);
                 if bounced { std::thread::sleep(BACKOFF.max(Duration::from_secs(15))); } else if !worked { std::thread::sleep(IDLE); }
             }
         });

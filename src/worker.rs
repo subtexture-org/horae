@@ -322,12 +322,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                         }
                         false
                     }
-                    Err(f) => {
-                        if let Failure::Bounce(m) = &f {
-                            if crate::gate::no_server(m) { crate::gate::PICTURES.close(m, || waiting(souls, Process::Image)); }
-                        }
-                        fail(cfg, soul, &item.id, Step::Render, f)
-                    }
+                    Err(f) => fail(cfg, soul, &item.id, Step::Render, f),
                 };
                 return (true, bounced);
             }
@@ -376,12 +371,6 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
     (false, false)
 }
 
-/// Items of this process waiting to render, across every soul: for the gate's
-/// log lines.
-pub(crate) fn waiting(souls: &[Arc<Soul>], process: Process) -> usize {
-    souls.iter().map(|s| s.work(process).0.get("render").copied().unwrap_or(0)).sum()
-}
-
 pub fn spawn(cfg: Config, souls: Souls) {
     crate::clip::spawn(cfg.clone(), souls.clone());
     // The file drop: requests written straight into a soul's files/.
@@ -403,12 +392,7 @@ pub fn spawn(cfg: Config, souls: Souls) {
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let list = souls.list();
-                if !delivering && crate::gate::PICTURES.up(&cfg.render_url, &http, || waiting(&list, Process::Image)) == 0 {
-                    std::thread::sleep(IDLE);
-                    continue;
-                }
-                let (worked, bounced) = pass(&cfg, &http, &list, &name, delivering);
+                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering);
                 if bounced {
                     std::thread::sleep(BACKOFF);
                 } else if !worked {

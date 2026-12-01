@@ -1,7 +1,9 @@
 //! What horaed last heard from the render servers, for /horae/health.
 //!
-//! Which picture servers are up comes from Iris (`gate.rs`); this keeps the
-//! last thing a render itself said, with its time, beside it.
+//! Iris reports the clip servers (GET /gen/ltx) but not the picture servers:
+//! Forge's state reaches horaed only as the answer to each POST /render. So
+//! the picture side of the health answer is the last thing a render said,
+//! with its time, never a guess.
 
 use chrono::{DateTime, FixedOffset};
 use std::sync::Mutex;
