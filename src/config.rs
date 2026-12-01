@@ -44,7 +44,7 @@ impl Default for Config {
             max_attempts: 3,
             image_workers: 1,
             clip_workers: 8,
-            clip_timeout_secs: 600,
+            clip_timeout_secs: 1200,
             identity: "subtexture".into(),
             syrinx_url: "http://127.0.0.1:7405".into(),
         }
