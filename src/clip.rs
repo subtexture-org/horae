@@ -32,9 +32,6 @@ use std::time::{Duration, Instant};
 const WORKFLOW: &str = include_str!("../workflows/image-to-video.json");
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
-/// How long a clip server may go without answering before horaed gives up
-/// on the clip there.
-const SILENT_LIMIT: Duration = Duration::from_secs(300);
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 
 /// What a clip request must carry; a `seed` and `setId` may come with it.
@@ -245,26 +242,16 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
     let limit = Duration::from_secs(cfg.clip_timeout_secs);
     let mut began = Instant::now();
     let mut gone = 0;
-    // When the server last answered. A busy server (a cold one loading its
-    // models, or one deep in sampling) can miss Iris's health check, and Arke
-    // then answers 503 for it while the job runs on. One 503 is not a dead
-    // server: giving up on it left the job running there unwatched, and the
-    // retry queued the same clip behind it, twice the work on one GPU.
-    let mut answered = Instant::now();
-    let silent = |answered: &Instant| -> Result<(), Failure> {
-        if answered.elapsed() > SILENT_LIMIT {
-            drop_job(cfg, http, server, pid);
-            return Err(Failure::Bounce(format!("{server} has not answered for {} minutes while rendering", SILENT_LIMIT.as_secs() / 60)));
-        }
-        Ok(())
-    };
     loop {
         std::thread::sleep(POLL);
         let resp = match http.get(gen(cfg, &format!("on/{server}/history/{pid}"))).timeout(FETCH_TIMEOUT).send() {
-            Ok(r) if r.status().is_success() => r,
-            _ => { silent(&answered)?; continue; } // the time limit still holds
+            Ok(r) => r,
+            Err(_) => continue, // a missed poll is not a failure; the time limit still holds
         };
-        answered = Instant::now();
+        if resp.status().as_u16() == 503 {
+            // The server went away with the clip on it. Nothing to fetch.
+            return Err(Failure::Bounce(format!("{server} stopped answering while rendering")));
+        }
         let Ok(h) = resp.json::<serde_json::Value>() else { continue };
         let Some(job) = h.get(pid) else {
             // {} until it finishes, and for ever for a job the server lost.
@@ -278,7 +265,10 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
                 None => {}
             }
             if began.elapsed() > limit {
-                drop_job(cfg, http, server, pid);
+                let _ = http.post(gen(cfg, &format!("on/{server}/interrupt"))).json(&serde_json::json!({"prompt_id": pid}))
+                    .timeout(FETCH_TIMEOUT).send();
+                let _ = http.post(gen(cfg, &format!("on/{server}/queue"))).json(&serde_json::json!({"delete": [pid]}))
+                    .timeout(FETCH_TIMEOUT).send();
                 return Err(Failure::Refused(format!("timed out after {} seconds rendering on {server}", limit.as_secs())));
             }
             continue;
@@ -304,15 +294,6 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
         }
         return Ok(bytes.to_vec());
     }
-}
-
-/// Stop a job on its server and take it out of the server's queue, so a
-/// clip horaed has given up on never keeps the GPU busy behind its retry.
-fn drop_job(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str) {
-    let _ = http.post(gen(cfg, &format!("on/{server}/interrupt"))).json(&serde_json::json!({"prompt_id": pid}))
-        .timeout(FETCH_TIMEOUT).send();
-    let _ = http.post(gen(cfg, &format!("on/{server}/queue"))).json(&serde_json::json!({"delete": [pid]}))
-        .timeout(FETCH_TIMEOUT).send();
 }
 
 fn xml(s: &str) -> String {
