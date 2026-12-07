@@ -16,6 +16,12 @@ async fn main() {
 
 async fn run() -> anyhow::Result<()> {
     let cfg = horae::config::load()?;
+    let config = horae::config::path();
+    if config.exists() {
+        eprintln!("horaed: config {}", config.display());
+    } else {
+        eprintln!("horaed: no config at {}, running on defaults", config.display());
+    }
     let index = horae::query_index().map_err(anyhow::Error::msg)?;
     let (properties, classes) = index.len();
     eprintln!("horaed {} (pid {}): query index built: {properties} properties and {classes} classes",

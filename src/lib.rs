@@ -42,17 +42,34 @@ mod tests {
     }
 }
 
-/// Where the daemon keeps its pid file and log. `horae2` on purpose: the
-/// Python Horae uses ~/.local/state/horae, and a stop here must never reach it.
-pub fn state_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    home.join(".local/state/horae2")
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into())
+}
+
+/// The shared Subtexture config folder: `$SUBTEXTURE_CONFIG_DIR`, else
+/// `~/.config/subtexture` when it exists. None means a standalone install.
+pub fn subtexture_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SUBTEXTURE_CONFIG_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    let dir = home().join(".config/subtexture");
+    dir.is_dir().then_some(dir)
+}
+
+/// Inside a Subtexture install the pid file goes in
+/// `~/.local/state/subtexture/run/` and the log in `.../logs/`; standalone,
+/// both go in `~/.local/state/horae/`.
+fn state_path(kind: &str, file: &str) -> PathBuf {
+    match subtexture_config_dir() {
+        Some(_) => home().join(".local/state/subtexture").join(kind).join(file),
+        None => home().join(".local/state/horae").join(file),
+    }
 }
 
 pub fn pid_file() -> PathBuf {
-    state_dir().join("horaed.pid")
+    state_path("run", "horaed.pid")
 }
 
 pub fn log_file() -> PathBuf {
-    state_dir().join("horaed.log")
+    state_path("logs", "horaed.log")
 }

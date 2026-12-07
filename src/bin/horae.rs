@@ -18,7 +18,11 @@ fn start() -> Result<(), String> {
         println!("horaed already running (pid {pid})");
         return Ok(());
     }
-    fs::create_dir_all(horae::state_dir()).map_err(|e| e.to_string())?;
+    for file in [horae::pid_file(), horae::log_file()] {
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
     let log = fs::OpenOptions::new().create(true).append(true)
         .open(horae::log_file()).map_err(|e| e.to_string())?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;

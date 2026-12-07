@@ -1,4 +1,5 @@
-//! `~/.config/horae2/config.toml`. Every tunable lives here; nothing else.
+//! Horae's config file. Every tunable lives here; nothing else. With no file,
+//! every value takes its default.
 
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -6,14 +7,15 @@ use std::path::PathBuf;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// horaed's HTTP port. 1220 while the Python Horae holds 1217.
+    /// horaed's HTTP port.
     pub port: u16,
     /// Iris. Always Iris, never Arke.
     pub render_url: String,
     /// pand.
     pub pan_url: String,
-    /// Hand finished pictures to pand, each carrying the copia block
-    /// (src/copia.rs). Off: they wait at step deliver in `.horae/spool/`.
+    /// Hand finished pictures and clips to pand, each picture carrying the
+    /// copia block (src/copia.rs). Off: they wait at step deliver in
+    /// `.horae/spool/`, so a test install can render without a pand.
     pub deliver: bool,
     pub max_attempts: u32,
     /// How many renders run at once.
@@ -40,7 +42,7 @@ impl Default for Config {
             port: 1220,
             render_url: "http://127.0.0.1:1215".into(),
             pan_url: "http://127.0.0.1:7401".into(),
-            deliver: false,
+            deliver: true,
             max_attempts: 3,
             image_workers: 1,
             clip_workers: 8,
@@ -51,14 +53,24 @@ impl Default for Config {
     }
 }
 
+/// `$SUBTEXTURE_CONFIG_DIR/horae/config.toml`, else
+/// `~/.config/subtexture/horae/config.toml` when `~/.config/subtexture`
+/// exists, else `~/.config/horae/config.toml` for a standalone install.
 pub fn path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    home.join(".config/horae2/config.toml")
+    match crate::subtexture_config_dir() {
+        Some(dir) => dir.join("horae/config.toml"),
+        None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into())
+            .join(".config/horae/config.toml"),
+    }
 }
 
+/// The config file, or every default when there is none. A file that is there
+/// but will not parse is an error: a typo must never fall back silently.
 pub fn load() -> anyhow::Result<Config> {
     let p = path();
-    let text = std::fs::read_to_string(&p)
-        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", p.display()))?;
-    toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
+    match std::fs::read_to_string(&p) {
+        Ok(text) => toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(anyhow::anyhow!("cannot read {}: {e}", p.display())),
+    }
 }
