@@ -15,17 +15,17 @@ async fn main() {
 }
 
 async fn run() -> anyhow::Result<()> {
-    let cfg = horae2::config::load()?;
-    let index = horae2::query_index().map_err(anyhow::Error::msg)?;
+    let cfg = horae::config::load()?;
+    let index = horae::query_index().map_err(anyhow::Error::msg)?;
     let (properties, classes) = index.len();
     eprintln!("horaed {} (pid {}): query index built: {properties} properties and {classes} classes",
         env!("CARGO_PKG_VERSION"), std::process::id());
 
     // Souls arrive from Syrinx whenever it answers; horaed does not wait for it.
-    let souls = horae2::soul::Souls::default();
+    let souls = horae::soul::Souls::default();
     tokio::spawn(follow_squad(cfg.syrinx_url.clone(), souls.clone()));
 
-    horae2::worker::spawn(cfg.clone(), souls.clone());
+    horae::worker::spawn(cfg.clone(), souls.clone());
 
     let keyring = match cfg.identity.as_str() {
         "off" => tessera::Keyring::Off,
@@ -36,10 +36,10 @@ async fn run() -> anyhow::Result<()> {
         other => anyhow::bail!("identity = {other:?}: expected \"subtexture\" or \"off\""),
     };
     eprintln!("horaed: identity {}", keyring.provider_name());
-    let app = Arc::new(horae2::http::App { souls, index, keyring, started: horae2::item::now(), render_url: cfg.render_url.clone() });
+    let app = Arc::new(horae::http::App { souls, index, keyring, started: horae::item::now(), render_url: cfg.render_url.clone() });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await?;
     eprintln!("horaed: listening on http://127.0.0.1:{} (deliver to pand: {})", cfg.port, if cfg.deliver { "on" } else { "off" });
-    axum::serve(listener, horae2::http::router(app))
+    axum::serve(listener, horae::http::router(app))
         .with_graceful_shutdown(async {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
             tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
@@ -51,7 +51,7 @@ async fn run() -> anyhow::Result<()> {
 
 /// Asks Syrinx's `GET /squad` for the squaddies' folders: every 5 seconds
 /// until it first answers, then every minute, opening any soul not yet open.
-async fn follow_squad(syrinx: String, souls: horae2::soul::Souls) {
+async fn follow_squad(syrinx: String, souls: horae::soul::Souls) {
     let url = format!("{}/squad", syrinx.trim_end_matches('/'));
     let mut answered = false;
     let mut said_down = false;
@@ -66,7 +66,7 @@ async fn follow_squad(syrinx: String, souls: horae2::soul::Souls) {
                 for root in folders.into_iter().filter(|r| !souls.has_folder(r)) {
                     let opened = tokio::task::spawn_blocking({
                         let root = root.clone();
-                        move || horae2::soul::Soul::open(&root)
+                        move || horae::soul::Soul::open(&root)
                     }).await.map_err(anyhow::Error::from).and_then(|r| r);
                     match opened.and_then(|s| { let store = s.pan_store(); souls.add(s).map(|_| store) }) {
                         Ok(store) => eprintln!("horaed: serving {store} from {}", root.display()),

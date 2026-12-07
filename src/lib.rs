@@ -1,4 +1,4 @@
-//! horae2 — shared pieces of the Rust Horae: where its state lives, and
+//! horae — shared pieces of Horae: where its state lives, and
 //! the ontology it is built from.
 
 use std::path::PathBuf;

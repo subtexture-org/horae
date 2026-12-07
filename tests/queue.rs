@@ -1,11 +1,11 @@
-use horae2::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
-use horae2::soul::Soul;
+use horae::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
+use horae::soul::Soul;
 use oxigraph::model::{GraphName, Term};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use std::path::PathBuf;
 
 fn temp_soul(name: &str, with_user: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("horae2-test-{name}-{}", new_id()));
+    let dir = std::env::temp_dir().join(format!("horae-test-{name}-{}", new_id()));
     std::fs::create_dir_all(dir.join(".lex")).unwrap();
     let mut yml = String::from("name: t\ngenesis_sha: 0123456789abcdef0123456789abcdef01234567\n");
     if with_user {
@@ -82,7 +82,7 @@ fn no_store_holds_a_subtexture_name() {
 fn a_subtexture_query_finds_horae_items() {
     let soul = Soul::open(&temp_soul("rewrite", true)).unwrap();
     soul.add(image("y", 1)).unwrap();
-    let index = horae2::query_index().unwrap();
+    let index = horae::query_index().unwrap();
     let text = "PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>\n\
         SELECT ?s WHERE { ?s a subtexture:Thing ; subtexture:relatedToId <copia/Moment/abc> }";
     let mut query = spargebra::SparqlParser::new().with_base_iri(&soul.base).unwrap().parse_query(text).unwrap();
@@ -101,19 +101,19 @@ fn the_copia_stamp_lands_before_the_pixels_and_replaces_an_old_one() {
     let png = std::fs::read(env!("CARGO_MANIFEST_DIR").to_string() + "/tests/tiny.png").unwrap();
     let mut item = image("a lighthouse", 1);
     item.payload["chevron"] = "&sylkie \u{1b}[31m@cloud-nine".into();
-    let block = horae2::copia::build(&item, "abc123", &item.created_date);
+    let block = horae::copia::build(&item, "abc123", &item.created_date);
     assert!(block.contains("<pan:relatedToId>&lt;copia/Moment/abc123&gt;</pan:relatedToId>"));
     assert!(block.contains("<copia:origin>direct-prompt</copia:origin>"));
     assert!(!block.contains('\u{1b}'), "forbidden control character removed");
-    let once = horae2::copia::stamp(&png, &block).unwrap();
-    let twice = horae2::copia::stamp(&once, &block).unwrap();
+    let once = horae::copia::stamp(&png, &block).unwrap();
+    let twice = horae::copia::stamp(&once, &block).unwrap();
     assert_eq!(once, twice, "a second stamp replaces the first");
     let x = once.windows(17).position(|w| w == b"XML:com.adobe.xmp").unwrap();
     let idat = once.windows(4).position(|w| w == b"IDAT").unwrap();
     assert!(x < idat);
     assert_eq!(once.len(), png.len() + (once.len() - png.len()), "only added bytes");
-    std::fs::write(std::env::temp_dir().join("horae2-stamped.png"), &once).unwrap();
-    std::fs::write(std::env::temp_dir().join("horae2-block.xml"), &block).unwrap();
+    std::fs::write(std::env::temp_dir().join("horae-stamped.png"), &once).unwrap();
+    std::fs::write(std::env::temp_dir().join("horae-block.xml"), &block).unwrap();
 }
 
 /// The Subtexture Standard, section 8: a store with no org and store name

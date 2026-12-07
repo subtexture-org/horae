@@ -1,13 +1,13 @@
 [package]
-name = "horae2"
+name = "horae"
 version = "0.0.1"
 edition = "2021"
-description = "Horae, rebuilt in Rust: the always-on work queue for Subtexture. Renders, clips and dreams, one graph per soul, queue files as the record."
+description = "Horae: the always-on work queue for Subtexture. Renders, clips and dreams, one graph per soul, queue files as the record."
 license = "Apache-2.0"
-repository = "https://github.com/repolex-ai/horae2"
+repository = "https://github.com/repolex-ai/horae"
 
 [lib]
-name = "horae2"
+name = "horae"
 path = "src/lib.rs"
 
 [[bin]]
