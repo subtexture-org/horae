@@ -1,3 +1,7 @@
+# 0.1.1: claimedBy example names a generic server instead of a machine on one
+# network. Comment text only; no class or property changed. Per goodlux.
+
+
 @prefix horae:      <https://repolex.ai/ontology/horae/> .
 @prefix subtexture: <https://repolex.ai/ontology/subtexture/> .
 @prefix owl:        <http://www.w3.org/2002/07/owl#> .
@@ -8,7 +12,7 @@
     rdfs:label "Horae Ontology" ;
     rdfs:comment "Async work-queue ontology for Horae: queued items, status, pipeline step, priority, origin, and JSON payload." ;
     owl:imports <https://repolex.ai/ontology/subtexture> ;
-    owl:versionInfo "0.1.0" .
+    owl:versionInfo "0.1.1" .
 
 horae:NamedGraph a owl:Class ;
     rdfs:subClassOf subtexture:NamedGraph , subtexture:DefaultGraph ;
@@ -133,7 +137,7 @@ horae:claimedDate a owl:DatatypeProperty ;
 
 horae:claimedBy a owl:DatatypeProperty ;
     rdfs:label "claimedBy" ;
-    rdfs:comment "Worker and machine holding the active claim (e.g. 'clip/clxbox'); written by horaed." ;
+    rdfs:comment "Worker and machine holding the active claim (e.g. 'clip/server-1'); written by horaed." ;
     rdfs:domain horae:QueueItem ;
     rdfs:range xsd:string .
 

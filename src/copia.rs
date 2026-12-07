@@ -1,6 +1,6 @@
 //! What Horae writes inside each picture before pand gets it: an XMP packet
 //! (an `iTXt` PNG chunk, keyword `XML:com.adobe.xmp`) holding two RDF
-//! descriptions. Ported from the Python Horae's `copiablock.py` and `xmp.py`.
+//! descriptions.
 //!
 //! The Moment (`rdf:about` its full IRI): `copia:origin`, `copia:chevronString`.
 //! The image (`rdf:about=""`, which pand resolves to the media object): exactly
@@ -35,7 +35,7 @@ pub fn moment_iri(token: &str) -> String {
 
 /// The Moment ids for one item's pictures. One picture keeps the bare id;
 /// several get `-{n}-{total}`, so a part reads as "one of four" on sight.
-/// The same interim rule the Python Horae uses, until CoPIA issues them.
+/// An interim rule, until CoPIA issues Moment ids.
 pub fn moment_ids(base: &str, count: usize) -> Vec<String> {
     if count <= 1 { vec![base.to_string()] } else { (1..=count).map(|n| format!("{base}-{n}-{count}")).collect() }
 }

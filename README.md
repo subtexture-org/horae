@@ -1,6 +1,6 @@
-# horae2
+# horae
 
-The Rust rebuild of Horae, the always-on work queue for Subtexture.
+Horae, the always-on work queue for Subtexture.
 
 Horae takes requests from souls (a picture to render, a clip to make, a dream
 to run), does them in order, and keeps a receipt for every one. Each request is
@@ -8,12 +8,9 @@ written as a file in the soul's repo first; that file is the record and never
 goes away. Horae loads it into the soul's own graph and marks it in progress,
 then done.
 
-**Status:** not running yet. The Python Horae (`repolex-ai/horae`) serves port
-1217 until the switch. When horae2 replaces it, this repo becomes `horae`.
-
 ## Run
 
-    cargo build --release
+    cargo install --path .   # puts horae and horaed on your PATH
     horae start     # brings up horaed, the daemon
     horae stop      # takes it down
     horae query '<id>' [name=value ...] [--json]   # runs a stored query
@@ -28,9 +25,17 @@ exactly as stored, brackets included and quoted: `horae query
 stored queries. `sparql "<text>"` runs SPARQL you type (`-` reads standard
 input). Both ask the queue of the soul you are standing in.
 
-`horaed` is the daemon. `horae` is the command line. Settings are in
-`~/.config/horae2/config.toml` (port, Iris, pand, which soul folders). The
-daemon's pid file and log are in `~/.local/state/horae2/`.
+`horaed` is the daemon. `horae` is the command line.
+
+Settings are in `~/.config/subtexture/horae/config.toml`, or
+`$SUBTEXTURE_CONFIG_DIR/horae/config.toml`. A standalone install with no
+`~/.config/subtexture/` uses `~/.config/horae/config.toml`. With no file at all,
+horaed runs on its defaults: port 1220, Iris at 127.0.0.1:1215, pand at
+127.0.0.1:7401, Syrinx at 127.0.0.1:7405, delivery to pand on. The souls it
+serves come from Syrinx (`GET /squad`).
+
+The pid file is in `~/.local/state/subtexture/run/` and the log in
+`~/.local/state/subtexture/logs/` (standalone: both in `~/.local/state/horae/`).
 
 ## Where things live
 
@@ -60,7 +65,7 @@ served.
     GET  /horae/{org}/{store}/queue/{item}
     POST /horae/{org}/{store}/queue/{item}/cancel      while queued
     GET|POST /horae/{org}/{store}/sparql               read-only SPARQL, through calamus
-    POST /horae/{org}/{store}/enqueue                  the Python Horae's request body
+    POST /horae/{org}/{store}/enqueue                  the body coquette sends
 
 A request may also be filed with no daemon running: write `{id}.json` into the
 soul's `.horae/files/` (temp file, then rename). horaed takes it within 2 seconds.

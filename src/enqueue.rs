@@ -1,16 +1,14 @@
-//! The Python Horae's request body, kept so its callers change only the URL:
-//! `POST /horae/{org}/{store}/enqueue` takes what `POST /pylai/enqueue?soul=`
-//! took. Same body (kebab-case keys), same refusals, same answer
-//! `{"id": ...}`; the id is the queue item's id (a string), not a row number.
-//! The store is named by org and store only (the Subtexture Standard).
+//! The enqueue door: `POST /horae/{org}/{store}/enqueue`, the request body
+//! copia's coquette sends for pictures and imports (kebab-case keys). The
+//! answer is `{"id": ...}`, the queue item's id. The store is named by org
+//! and store only (the Subtexture Standard).
 //!
-//! Taken: the three request kinds callers actually sent in the month before
-//! the port (counted across all five souls' queues on 2026-11-19):
+//! Taken: three request kinds:
 //!   render_see          prompt (or chevron) -> image at step render
 //!   compose_render_see  conversation / chevron / compose text -> image at step compose
 //!   see_only            image-b64 (a shared picture) -> image at step deliver
 //! Refused with the reason named: img2img, raw, recaption_embed, update_meta.
-//! None was sent in that month and nothing here would do them.
+//! Nothing here does them.
 //!
 //! Priority is the door's, derived from (origin, mode, shotlist-id); one a
 //! caller sends is ignored and logged. The caller's copia origin is kept in
@@ -30,18 +28,18 @@ use std::sync::Arc;
 
 fn refuse(code: StatusCode, error: &str, detail: impl ToString) -> Response {
     let detail = detail.to_string();
-    eprintln!("horaed: pylai REJECTED ({error}): {detail}");
+    eprintln!("horaed: enqueue REJECTED ({error}): {detail}");
     (code, Json(serde_json::json!({ "error": error, "detail": detail }))).into_response()
 }
 
 /// Fields a caller may send. Some are accepted only so an old caller is not
-/// refused, and are not read (image-path, raw-request, fields). Like the
-/// Python door, each name is taken with dashes or underscores; the render
+/// refused, and are not read (image-path, raw-request, fields). Each name
+/// is taken with dashes or underscores; the render
 /// settings are `render_payload` on the wire.
 #[derive(Deserialize, Default, utoipa::ToSchema)]
 #[allow(dead_code)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-/// The Python Horae's enqueue body, kebab-case (underscores also taken).
+/// The enqueue body, kebab-case (underscores also taken).
 /// `mode` picks what is required: render_see needs prompt or chevron;
 /// compose_render_see needs conversation-chunk, chevron or compose-text;
 /// see_only needs image-b64 (a PNG, JPEG or WebP, base64). Unknown fields are refused.
@@ -81,7 +79,7 @@ fn filled(v: &Option<String>) -> Option<&str> {
     v.as_deref().filter(|s| !s.trim().is_empty())
 }
 
-/// The lane policy, the Python door's derive_priority: 0 someone is
+/// The lane policy: 0 someone is
 /// mid-sentence, 1 someone asked for this picture now, 2 bulk, 3 sweep.
 pub fn derive_priority(origin: &str, mode: &str, shotlist: Option<&str>) -> i64 {
     match mode {
@@ -95,7 +93,7 @@ pub fn derive_priority(origin: &str, mode: &str, shotlist: Option<&str>) -> i64 
         "ui-request" | "direct-prompt" | "direct-chevron" | "direct-raw" | "composed-chevron" | "composed-prompt" | "dream" => 1,
         "import" | "nocturne" => 2,
         other => {
-            eprintln!("horaed: pylai UNKNOWN origin {other:?} (mode {mode:?}), lane 1");
+            eprintln!("horaed: enqueue UNKNOWN origin {other:?} (mode {mode:?}), lane 1");
             1
         }
     }
@@ -176,7 +174,7 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
 #[utoipa::path(post, path = "/horae/{org}/{store}/enqueue", tag = "queue",
     params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
     request_body = Body,
-    description = "The Python Horae's request body, so its callers change only the URL. Priority is the door's (a sent one is ignored).",
+    description = "Queue a picture or an import in the body coquette sends. Priority is the door's (a sent one is ignored).",
     responses((status = 200, body = crate::api::EnqueueAnswer), (status = 400, body = crate::api::EnqueueRefusal), (status = 404, body = crate::api::EnqueueRefusal), (status = 422, body = crate::api::EnqueueRefusal)))]
 pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
     let Some(soul) = find_soul(&app, &org, &store) else {
@@ -191,7 +189,7 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
         Err(why) => return refuse(StatusCode::BAD_REQUEST, "enqueue_invalid", format!("origin {:?} mode {:?}: {why}", b.origin, b.mode)),
     };
     if let Some(p) = b.priority {
-        eprintln!("horaed: pylai IGNORING caller priority {p} (origin {:?} mode {:?}); priority is the door's", b.origin, b.mode);
+        eprintln!("horaed: enqueue IGNORING caller priority {p} (origin {:?} mode {:?}); priority is the door's", b.origin, b.mode);
     }
     // Decode a shared picture before any item exists: bad bytes never leave
     // an item pointing at nothing.
@@ -233,7 +231,7 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
     let token = seen.1.clone();
     match tokio::task::spawn_blocking(move || soul.add_with_token(item, token.as_deref())).await {
         Ok(Ok(item)) => {
-            eprintln!("horaed: pylai enqueued {} (origin {origin} mode {mode} lane {} step {})",
+            eprintln!("horaed: enqueue enqueued {} (origin {origin} mode {mode} lane {} step {})",
                 item.id, item.priority, step.as_str());
             Json(serde_json::json!({ "id": item.id })).into_response()
         }

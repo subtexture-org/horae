@@ -1,7 +1,7 @@
 //! The shapes of what horaed takes and answers, for the interface spec
 //! (served at /horae/api-docs/openapi.json, browsable at /horae/swagger-ui).
 //!
-//! These types document the wire; the handlers in http.rs and pylai.rs are
+//! These types document the wire; the handlers in http.rs and enqueue.rs are
 //! the behaviour. A field here that a handler does not read, or a field a
 //! handler reads that is not here, is a bug in one of the two.
 
@@ -17,7 +17,7 @@ pub struct ErrorBody {
     pub error: String,
 }
 
-/// Every refusal from the Python-shaped enqueue door.
+/// Every refusal from the enqueue door.
 #[derive(Serialize, ToSchema)]
 pub struct EnqueueRefusal {
     /// One of enqueue_soul, enqueue_invalid, enqueue_bad_image, enqueue_stage, enqueue_queue.

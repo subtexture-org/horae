@@ -7,8 +7,7 @@
 //! chose in `X-Arke-Server`; every later request for that clip goes to
 //! `/gen/ltx/on/{server}/...` (iris docs/2026_11_20_GEN_ROUTES.md).
 //!
-//! The graph is m3rc's LTX-2.5 text-to-video template (`workflows/`) with
-//! selkie's image-to-video wiring, ported from her Sketchbook scripts: one
+//! The graph is an LTX-2.5 image-to-video workflow (`workflows/`): one
 //! start still and a sentence, nothing more: no end stills or keyframes. The sentence goes to the renderer exactly as written.
 //!
 //! No clip server answering (503 from Arke) puts the item back in line with
@@ -24,8 +23,8 @@ use crate::worker::{as_caller, check, classify, deliver_bytes, fail, find_linked
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The image-to-video workflow, in ComfyUI's API format, as Selkie's sender
-/// posted it. Workflow files live in workflows/. Per
+/// The image-to-video workflow, in ComfyUI's API format. Workflow files live
+/// in workflows/. Per
 /// clip horaed sets four inputs and nothing else: 405:376 the prompt, i1 the
 /// uploaded still, 405:339 the seed, 409 the aspect ratio. The workflow sizes
 /// and centre-crops the still itself in both stages, so it is uploaded as it is.

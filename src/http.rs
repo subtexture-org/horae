@@ -9,7 +9,7 @@
 //!   GET  /horae/{org}/{store}/queue/{item}
 //!   POST /horae/{org}/{store}/queue/{item}/cancel   only while queued
 //!   GET|POST /horae/{org}/{store}/sparql            read-only SPARQL, rewritten by calamus
-//!   POST /horae/{org}/{store}/enqueue               the Python Horae's request body (src/pylai.rs)
+//!   POST /horae/{org}/{store}/enqueue               the body coquette sends (src/enqueue.rs)
 //!   GET  /horae/swagger-ui, /horae/api-docs/openapi.json   this interface spec (ApiDoc)
 
 use crate::item::{new_id, now, Origin, Process, QueueItem, Status};
@@ -57,9 +57,9 @@ fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Respons
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "horaed", description = "Horae, the processing queue: every soul's queue on this machine, one door. Items are received, processed (image renders through Iris, clips through Iris's LTX), labelled and delivered to Pan. This document IS the interface spec."),
-    paths(health, whoami, stores, add, list, one, cancel, sparql_get, sparql_post, crate::pylai::enqueue),
+    paths(health, whoami, stores, add, list, one, cancel, sparql_get, sparql_post, crate::enqueue::enqueue),
     components(schemas(crate::item::QueueItem, crate::item::Process, crate::item::Status, crate::item::Step, crate::item::Origin, NewItem,
-                       crate::api::ImagePayload, crate::api::ClipPayload, crate::pylai::Body,
+                       crate::api::ImagePayload, crate::api::ClipPayload, crate::enqueue::Body,
                        crate::api::ErrorBody, crate::api::EnqueueRefusal, crate::api::EnqueueAnswer, crate::api::HealthResponse,
                        crate::api::StoreCounts, crate::api::WhoAmI, crate::api::StoreInfo, crate::api::AsOf, crate::api::QueueList)),
     tags(
@@ -80,8 +80,7 @@ pub fn router(app: Shared) -> Router {
         .route("/horae/{org}/{store}/queue/{item}", get(one))
         .route("/horae/{org}/{store}/queue/{item}/cancel", post(cancel))
         .route("/horae/{org}/{store}/sparql", get(sparql_get).post(sparql_post))
-        // The Python Horae's request body, so its callers change only the URL.
-        .route("/horae/{org}/{store}/enqueue", post(crate::pylai::enqueue))
+        .route("/horae/{org}/{store}/enqueue", post(crate::enqueue::enqueue))
         .merge(utoipa_swagger_ui::SwaggerUi::new("/horae/swagger-ui").url("/horae/api-docs/openapi.json", ApiDoc::openapi()))
         // A picture comes inline as base64 (coquette import): a 3 MB render is
         // 4 MB on the wire, and coquette takes files up to 64 MB (86 MB as

@@ -93,7 +93,7 @@ fn a_subtexture_query_finds_horae_items() {
     assert_eq!(rows.count(), 1);
 }
 
-/// The stamp is the Python Horae's, byte for byte: same packet, same chunk,
+/// The stamp is fixed byte for byte: same packet, same chunk,
 /// same place (before the first IDAT), every other chunk untouched, and an
 /// old XMP packet replaced rather than joined.
 #[test]
