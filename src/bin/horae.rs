@@ -58,7 +58,7 @@ fn stop() -> Result<(), String> {
 }
 
 const HELP: &str = "\
-horae: the Rust Horae's command line.
+horae: Horae's command line.
 
   query '<id>' runs a stored query: a Query document saved in your soul or
   delivered by a kit. sparql \"<text>\" runs SPARQL you type.
