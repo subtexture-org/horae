@@ -168,6 +168,7 @@ async fn health(State(app): State<Shared>) -> Response {
         "started": app.started.to_rfc3339(),
         "images": work(Process::Image),
         "clips": work(Process::Clip),
+        "last2h": crate::status::last2h_panel(),
         "imageServers": {
             "note": "Iris does not list picture servers; this is the last answer a render got",
             "lastAnswer": crate::status::last_image_answer(),

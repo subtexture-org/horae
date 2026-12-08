@@ -97,32 +97,68 @@ pub fn failed(process: Process) {
     count(process, |b| b.failed += 1);
 }
 
+/// The 24 five-minute buckets ending now, oldest first, and the epoch second
+/// the oldest one starts at.
+fn window(process: Process) -> (i64, Vec<Bucket>) {
+    let ring = *ring(process).lock().unwrap_or_else(|e| e.into_inner());
+    let now = chrono::Utc::now().timestamp().div_euclid(BUCKET_SECS);
+    let first = now - (BUCKETS as i64 - 1);
+    let buckets = (first..=now).map(|slot| {
+        let b = ring[slot.rem_euclid(BUCKETS as i64) as usize];
+        if b.slot == slot { b } else { Bucket { slot, ..EMPTY } }
+    }).collect();
+    (first * BUCKET_SECS, buckets)
+}
+
+fn mean(n: u64, ms: u64) -> Option<u64> {
+    if n == 0 { None } else { Some(ms / n) }
+}
+
 /// The last two hours for one process: totals, and the 24 five-minute
 /// buckets, oldest first.
 pub fn last2h(process: Process) -> serde_json::Value {
-    let ring = *ring(process).lock().unwrap_or_else(|e| e.into_inner());
-    let now = chrono::Utc::now().timestamp().div_euclid(BUCKET_SECS);
-    let mean = |n: u32, ms: u64| if n == 0 { None } else { Some(ms / n as u64) };
-    let (mut rendered, mut render_ms, mut completed, mut failed) = (0, 0, 0, 0);
-    let buckets: Vec<_> = (0..BUCKETS as i64).rev().map(|back| {
-        let slot = now - back;
-        let b = ring[slot.rem_euclid(BUCKETS as i64) as usize];
-        let b = if b.slot == slot { b } else { EMPTY };
-        rendered += b.rendered;
-        render_ms += b.render_ms;
-        completed += b.completed;
-        failed += b.failed;
-        serde_json::json!({
-            "start": DateTime::from_timestamp(slot * BUCKET_SECS, 0).map(|d| d.to_rfc3339()),
-            "rendered": b.rendered, "completed": b.completed, "failed": b.failed,
-            "meanRenderMs": mean(b.rendered, b.render_ms),
-        })
-    }).collect();
+    let (_, window) = window(process);
+    let sum = |f: fn(&Bucket) -> u64| window.iter().map(f).sum::<u64>();
+    let buckets: Vec<_> = window.iter().map(|b| serde_json::json!({
+        "start": DateTime::from_timestamp(b.slot * BUCKET_SECS, 0).map(|d| d.to_rfc3339()),
+        "rendered": b.rendered, "completed": b.completed, "failed": b.failed,
+        "meanRenderMs": mean(b.rendered as u64, b.render_ms),
+    })).collect();
     serde_json::json!({
-        "rendered": rendered, "completed": completed, "failed": failed,
-        "meanRenderMs": mean(rendered, render_ms),
+        "rendered": sum(|b| b.rendered as u64), "completed": sum(|b| b.completed as u64), "failed": sum(|b| b.failed as u64),
+        "meanRenderMs": mean(sum(|b| b.rendered as u64), sum(|b| b.render_ms)),
         "buckets": buckets,
     })
+}
+
+/// The shape every Subtexture daemon gives its health panel: processed
+/// (here, items landed in Pan) and failed, per five-minute bucket oldest
+/// first, and the mean render time.
+fn panel(start: i64, window: &[Vec<Bucket>]) -> serde_json::Value {
+    let at = |i: usize, f: fn(&Bucket) -> u64| window.iter().map(|w| f(&w[i])).sum::<u64>();
+    let processed: Vec<u64> = (0..BUCKETS).map(|i| at(i, |b| b.completed as u64)).collect();
+    let failed: Vec<u64> = (0..BUCKETS).map(|i| at(i, |b| b.failed as u64)).collect();
+    let rendered: u64 = (0..BUCKETS).map(|i| at(i, |b| b.rendered as u64)).sum();
+    let render_ms: u64 = (0..BUCKETS).map(|i| at(i, |b| b.render_ms)).sum();
+    serde_json::json!({
+        "bucketSeconds": BUCKET_SECS, "bucketStartEpoch": start,
+        "processed": processed.iter().sum::<u64>(), "failed": failed.iter().sum::<u64>(),
+        "processedBuckets": processed, "failedBuckets": failed,
+        "meanMs": mean(rendered, render_ms),
+    })
+}
+
+/// The top-level last2h of /horae/health: pictures and clips together, and
+/// each on its own under byKind.
+pub fn last2h_panel() -> serde_json::Value {
+    let (start, images) = window(Process::Image);
+    let (_, clips) = window(Process::Clip);
+    let mut all = panel(start, &[images.clone(), clips.clone()]);
+    all["byKind"] = serde_json::json!({
+        "images": panel(start, &[images]),
+        "clips": panel(start, &[clips]),
+    });
+    all
 }
 
 #[cfg(test)]
@@ -140,5 +176,9 @@ mod tests {
         assert!(v["rendered"].as_u64().unwrap() >= 2);
         assert!(v["completed"].as_u64().unwrap() >= 1);
         assert!(v["failed"].as_u64().unwrap() >= 1);
+        let p = last2h_panel();
+        assert_eq!(p["processedBuckets"].as_array().unwrap().len(), BUCKETS);
+        assert!(p["byKind"]["clips"]["processed"].as_u64().unwrap() >= 1);
+        assert_eq!(p["bucketSeconds"], 300);
     }
 }

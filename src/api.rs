@@ -55,6 +55,11 @@ pub struct HealthResponse {
     pub started: String,
     pub images: Work,
     pub clips: Work,
+    /// Both processes together in the shared health-panel shape: bucketSeconds,
+    /// bucketStartEpoch, processed (landed in Pan), failed, processedBuckets and
+    /// failedBuckets (24, oldest first), meanMs (render), and byKind {images, clips}.
+    #[schema(value_type = Object)]
+    pub last2h: serde_json::Value,
     pub image_servers: ImageServers,
     pub clip_servers: ClipServers,
     pub stores: Vec<StoreCounts>,
