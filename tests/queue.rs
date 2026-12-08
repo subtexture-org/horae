@@ -37,8 +37,7 @@ fn the_file_is_the_record_and_the_graph_comes_back_from_it() {
         soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
         assert!(dir.join(format!(".horae/files/{id}.json")).exists());
     }
-    // Throw the graph away entirely: it must come back from the files.
-    std::fs::remove_dir_all(dir.join(".horae/oxigraph")).unwrap();
+    // A fresh open holds nothing but the files: the graph must come back from them.
     let soul = Soul::open(&dir).unwrap();
     let item = soul.get(&id).expect("item back from its file");
     assert_eq!(item.status, Status::Queued, "a claim held at a stop is released at start");

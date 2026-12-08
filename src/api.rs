@@ -70,6 +70,11 @@ pub struct Work {
     pub queued_by_step: BTreeMap<String, usize>,
     /// When the last item completed, i.e. landed in Pan (RFC 3339), or null.
     pub last_completed: Option<String>,
+    /// The last two hours since this horaed started: rendered, completed,
+    /// failed and meanRenderMs in total, and the same in 24 five-minute
+    /// buckets (oldest first, each with its start).
+    #[schema(value_type = Object)]
+    pub last2h: serde_json::Value,
 }
 
 /// Iris lists no picture servers, so this is the last answer a render got.
@@ -89,6 +94,8 @@ pub struct ClipServers {
     pub available: usize,
     pub up: Vec<String>,
     pub known: Vec<String>,
+    /// When the clip workers last asked Iris (RFC 3339), or null before the first ask.
+    pub as_of: Option<String>,
     pub source: String,
 }
 

@@ -1,5 +1,5 @@
-//! One soul's queue: files in `<soul>/.horae/files/`, the graph beside them in
-//! `<soul>/.horae/oxigraph/`. `.horae/` is git-ignored in every soul repo.
+//! One soul's queue: files in `<soul>/.horae/files/`, and the graph built
+//! from them, held in memory. `.horae/` is git-ignored in every soul repo.
 //!
 //! The file is the record and is never deleted. Every change writes the file
 //! first (atomically: temp file, then rename), then replaces the item's
@@ -72,8 +72,7 @@ impl Soul {
         std::fs::create_dir_all(&tokens)?;
         std::fs::create_dir_all(&files)?;
         std::fs::create_dir_all(&spool)?;
-        let store = Store::open(dir.join("oxigraph"))
-            .with_context(|| format!("opening {}", dir.join("oxigraph").display()))?;
+        let store = Store::new().context("creating the in-memory graph")?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
         let soul = Soul { id, org, name, root, base, username, squad, files, spool, tokens, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;

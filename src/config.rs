@@ -27,8 +27,9 @@ pub struct Config {
     /// Seconds a clip may take on the renderer before it is interrupted and
     /// counts one failed attempt.
     pub clip_timeout_secs: u64,
-    /// Who is calling: `subtexture` checks tokens with tessera against
-    /// `~/.lex/identity/jwks.json`; `off` checks nothing.
+    /// Who is calling: `subtexture` checks tokens with tessera against the
+    /// host's `jwks.json` (`~/.config/subtexture/identity/`, or `~/.lex/identity/`
+    /// on a host that has not moved yet); `off` checks nothing.
     pub identity: String,
     /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
     /// horaed learns which souls it serves; horaed keeps no list of its own.
@@ -53,15 +54,9 @@ impl Default for Config {
     }
 }
 
-/// `$SUBTEXTURE_CONFIG_DIR/horae/config.toml`, else
-/// `~/.config/subtexture/horae/config.toml` when `~/.config/subtexture`
-/// exists, else `~/.config/horae/config.toml` for a standalone install.
+/// `~/.config/subtexture/horae/config.toml` (or under `$SUBTEXTURE_CONFIG_DIR`).
 pub fn path() -> PathBuf {
-    match crate::subtexture_config_dir() {
-        Some(dir) => dir.join("horae/config.toml"),
-        None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into())
-            .join(".config/horae/config.toml"),
-    }
+    crate::paths().subtexture_app_config_file("horae")
 }
 
 /// The config file, or every default when there is none. A file that is there

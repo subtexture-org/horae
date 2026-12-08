@@ -275,7 +275,10 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
         Ok(())
     });
     match result {
-        Ok(item) => eprintln!("horaed: {id} {} at {}: {msg}", if bounce { "bounced" } else { item.status.as_str() }, step.as_str()),
+        Ok(item) => {
+            if item.status == Status::Failed { crate::status::failed(item.process); }
+            eprintln!("horaed: {id} {} at {}: {msg}", if bounce { "bounced" } else { item.status.as_str() }, step.as_str());
+        }
         Err(e) => eprintln!("horaed: {id}: could not record failure: {e}"),
     }
     bounce
@@ -291,7 +294,9 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
         // Render.
         match soul.claim(Process::Image, Step::Render, name) {
             Ok(Some(item)) => {
+                let began = std::time::Instant::now();
                 let rendered = render(cfg, http, &item.payload, soul.token(&item.id).as_deref());
+                if rendered.is_ok() { crate::status::rendered(Process::Image, began.elapsed().as_millis() as u64); }
                 match &rendered {
                     Ok(_) => crate::status::image_answer(true, None),
                     Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),
@@ -359,6 +364,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                     Ok(())
                 });
                 if r.is_ok() {
+                    crate::status::completed(Process::Image);
                     for s in &spool { let _ = std::fs::remove_file(&s.path); }
                     eprintln!("horaed: {} completed: {}", item.id, delivered.join(", "));
                 }

@@ -351,8 +351,10 @@ fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul
     for soul in &crate::soul::by_next(souls, Process::Clip, Step::Render) {
         match soul.claim(Process::Clip, Step::Render, name) {
             Ok(Some(item)) => {
+                let began = Instant::now();
                 let bounced = match render(cfg, http, soul, &item) {
                     Ok((mp4, server)) => {
+                        crate::status::rendered(Process::Clip, began.elapsed().as_millis() as u64);
                         let path = soul.spool.join(format!("{}.mp4", item.id));
                         if let Err(e) = std::fs::write(&path, &mp4) {
                             return (true, fail(cfg, soul, &item.id, Step::Render, Failure::Bounce(format!("spool write: {e}"))));
@@ -421,6 +423,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                             Ok(())
                         });
                         if r.is_ok() {
+                            crate::status::completed(Process::Clip);
                             let _ = std::fs::remove_file(&path);
                             eprintln!("horaed: {} clip completed: {id}", item.id);
                             clean(cfg, http, soul, &item.id);
@@ -438,16 +441,19 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
 
 /// How many clips to have on the clip servers at once: two per server that
 /// answers, one rendering and one waiting behind it, so a server goes
-/// straight from one clip to the next. Asked of Iris at most every 30 s.
+/// straight from one clip to the next. Asked of Iris at most every 30 s;
+/// the answer is kept for /horae/health.
 fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, n)) = *seen { if at.elapsed() < Duration::from_secs(30) { return n; } }
-    let up = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
-        .and_then(|r| r.json::<serde_json::Value>().ok())
+    let answer = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
+        .and_then(|r| r.json::<serde_json::Value>().ok());
+    let up = answer.as_ref()
         .and_then(|v| v.get("servers").and_then(|s| s.as_object()).map(|s| s.values().filter(|x| x["up"] == true).count()))
         .unwrap_or(1);
+    crate::status::clip_servers(answer);
     let n = (2 * up).max(1);
     *seen = Some((Instant::now(), n));
     n

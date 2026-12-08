@@ -28,22 +28,24 @@ input). Both ask the queue of the soul you are standing in.
 `horaed` is the daemon. `horae` is the command line.
 
 Settings are in `~/.config/subtexture/horae/config.toml`, or
-`$SUBTEXTURE_CONFIG_DIR/horae/config.toml`. A standalone install with no
-`~/.config/subtexture/` uses `~/.config/horae/config.toml`. With no file at all,
+`$SUBTEXTURE_CONFIG_DIR/horae/config.toml`. With no file at all,
 horaed runs on its defaults: port 1220, Iris at 127.0.0.1:1215, pand at
 127.0.0.1:7401, Syrinx at 127.0.0.1:7405, delivery to pand on. The souls it
 serves come from Syrinx (`GET /squad`).
 
 The pid file is in `~/.local/state/subtexture/run/` and the log in
-`~/.local/state/subtexture/logs/` (standalone: both in `~/.local/state/horae/`).
+`~/.local/state/subtexture/logs/`. Paths are resolved by tessera, the same way
+for every Subtexture daemon.
 
 ## Where things live
 
 For each soul, inside its own `.horae/` folder (git-ignored):
 
 - `files/{id}.json` — one file per queue item. The record. Never deleted.
-- `oxigraph/` — the graph, rebuilt from the files at every start.
 - `spool/` — finished pictures waiting to be handed to pand.
+
+The graph that SPARQL reads is built from the files in memory at every start;
+nothing of it is kept on disk.
 
 ## Interface spec
 

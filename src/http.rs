@@ -32,8 +32,6 @@ pub struct App {
     pub index: calamus::Index,
     pub keyring: tessera::Keyring,
     pub started: DateTime<FixedOffset>,
-    /// Iris, for the clip-server count on /horae/health.
-    pub render_url: String,
 }
 
 type Shared = Arc<App>;
@@ -155,14 +153,12 @@ async fn health(State(app): State<Shared>) -> Response {
             "queued": waiting.values().sum::<usize>(),
             "queuedByStep": waiting,
             "lastCompleted": last.map(|d| d.to_rfc3339()),
+            "last2h": crate::status::last2h(p),
         })
     };
-    let url = format!("{}/gen/ltx", app.render_url.trim_end_matches('/'));
-    let clip_servers = tokio::task::spawn_blocking(move || {
-        let r = reqwest::blocking::Client::new().get(url).timeout(std::time::Duration::from_secs(5)).send().ok()?;
-        r.json::<serde_json::Value>().ok()
-    }).await.ok().flatten();
-    let (up, all): (Vec<String>, Vec<String>) = clip_servers.as_ref()
+    let seen = crate::status::last_clip_servers();
+    let clip_servers = seen.as_ref().and_then(|(_, v)| v.as_ref());
+    let (up, all): (Vec<String>, Vec<String>) = clip_servers
         .and_then(|v| v.get("servers")).and_then(|s| s.as_object())
         .map(|m| (m.iter().filter(|(_, s)| s.get("up") == Some(&serde_json::Value::Bool(true))).map(|(k, _)| k.clone()).collect(),
                   m.keys().cloned().collect()))
@@ -178,7 +174,12 @@ async fn health(State(app): State<Shared>) -> Response {
         },
         "clipServers": {
             "available": up.len(), "up": up, "known": all,
-            "source": if clip_servers.is_some() { "Iris GET /gen/ltx" } else { "Iris GET /gen/ltx did not answer" },
+            "asOf": seen.as_ref().map(|(at, _)| at.to_rfc3339()),
+            "source": match &seen {
+                None => "Iris GET /gen/ltx not asked yet",
+                Some((_, None)) => "Iris GET /gen/ltx did not answer",
+                Some(_) => "Iris GET /gen/ltx",
+            },
         },
         "stores": stores,
     })).into_response()
