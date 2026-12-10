@@ -25,8 +25,8 @@ pub struct Soul {
     pub root: PathBuf,
     /// `https://repolex.ai/{squad}/{user}/`.
     pub base: String,
-    pub username: Option<String>,
-    pub squad: Option<String>,
+    /// When this store was opened and its files read.
+    pub loaded: chrono::DateTime<chrono::FixedOffset>,
     pub files: PathBuf,
     pub spool: PathBuf,
     /// The caller's token per item, `tokens/{id}`, kept apart from the item
@@ -56,11 +56,10 @@ impl Soul {
         let root = root.canonicalize().with_context(|| format!("soul folder {}", root.display()))?;
         let id = repo_value(&root, "genesis_sha")
             .ok_or_else(|| anyhow!("{}: no genesis_sha in .lex/repo.yml", root.display()))?;
-        let squad = repo_value(&root, "squad");
-        let username = repo_value(&root, "username");
+        let (squad, username) = (repo_value(&root, "squad"), repo_value(&root, "username"));
         // A store with no org and store name cannot be named (Standard,
         // section 8): it is not served.
-        let (Some(org), Some(name)) = (squad.clone(), username.clone()) else {
+        let (Some(org), Some(name)) = (squad, username) else {
             anyhow::bail!("{}: not served, .lex/repo.yml names no squad and username", root.display());
         };
         let base = format!("https://repolex.ai/{org}/{name}/");
@@ -73,7 +72,7 @@ impl Soul {
         std::fs::create_dir_all(&spool)?;
         let store = Store::new().context("creating the in-memory graph")?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, org, name, root, base, username, squad, files, spool, tokens, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
+        let soul = Soul { id, org, name, root, base, loaded: now(), files, spool, tokens, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
@@ -99,8 +98,11 @@ impl Soul {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path)?;
-            match serde_json::from_str::<QueueItem>(&text) {
+            // One file that cannot be read or is not an item never keeps
+            // the rest of the store from opening.
+            let item = std::fs::read_to_string(&path).map_err(|e| e.to_string())
+                .and_then(|text| serde_json::from_str::<QueueItem>(&text).map_err(|e| e.to_string()));
+            match item {
                 Ok(item) => { loaded.insert(item.id.clone(), item); }
                 Err(e) => eprintln!("horaed: {} skipped, not a queue item: {e}", path.display()),
             }
@@ -164,17 +166,18 @@ impl Soul {
         }
         let created = obj.get("createdDate").cloned().ok_or("no createdDate")?;
         obj.entry("updatedDate").or_insert(created);
-        obj.entry("priority").or_insert(1.into());
+        obj.entry("priority").or_insert(crate::item::DEFAULT_PRIORITY.into());
         obj.entry("status").or_insert("queued".into());
         let mut item: QueueItem = serde_json::from_value(v).map_err(|e| e.to_string())?;
         if item.status == Status::Running {
             let step = item.step;
             item.moved(Status::Queued, step);
         }
+        if item.payload.is_null() { item.payload = serde_json::json!({}); }
+        crate::item::clean_payload(&mut item.payload)?;
         if item.step.is_none() && item.status == Status::Queued {
             item.step = first_step(item.process, &item.payload)?;
         }
-        if item.payload.is_null() { item.payload = serde_json::json!({}); }
         Ok(item)
     }
 
@@ -185,10 +188,8 @@ impl Soul {
         let mut tx = self.store.start_transaction()?;
         tx.insert(&Quad::new(g.clone(), oxigraph::model::vocab::rdf::TYPE.into_owned(), t("NamedGraph"), GraphName::DefaultGraph));
         tx.insert(&Quad::new(g.clone(), t("visibility"), Literal::new_simple_literal("private"), GraphName::DefaultGraph));
-        if let Some(user) = &self.username {
-            let owner = NamedNode::new_unchecked(format!("{}soul/Soul/{user}", self.base));
-            tx.insert(&Quad::new(g.clone(), t("owner"), owner, GraphName::DefaultGraph));
-        }
+        let owner = NamedNode::new_unchecked(format!("{}soul/Soul/{}", self.base, self.name));
+        tx.insert(&Quad::new(g.clone(), t("owner"), owner, GraphName::DefaultGraph));
         tx.commit()?;
         Ok(())
     }

@@ -116,7 +116,7 @@ pub struct WhoAmI {
 
 #[derive(Serialize, ToSchema)]
 pub struct AsOf {
-    /// When horaed loaded the store (RFC 3339).
+    /// When horaed opened the store and read its files (RFC 3339).
     pub loaded: String,
     /// Items held.
     pub items: usize,
@@ -145,23 +145,27 @@ pub struct QueueList {
     pub items: Vec<crate::item::QueueItem>,
 }
 
-/// `payload` of a new item with `"process": "image"`. Send `prompt` (the
-/// picture renders from it) or `conversation` (the item waits at step
-/// compose; horaed does not compose yet).
+/// `payload` of a new item with `"process": "image"`. Send `prompt`: the
+/// picture renders from it. horaed does not compose a prompt yet, so a
+/// payload with only `conversation` or `chevron` is refused.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePayload {
     /// The prompt, sent to the picture server verbatim.
     pub prompt: Option<String>,
-    /// Conversation text to compose a prompt from (instead of `prompt`).
-    pub conversation: Option<String>,
+    /// The Moment the picture belongs to, 1 to 64 of a-z and 0-9; the item's own id when not sent.
+    pub moment_id: Option<String>,
+    /// The chevron the prompt was written from, kept with the picture verbatim.
+    pub chevron: Option<String>,
+    /// Which of copia's origins the picture carries (for example `direct-prompt`, `import`); from the item's origin when not sent.
+    pub copia_origin: Option<String>,
     /// Render settings passed to Iris's /render as they are (sdapi txt2img fields:
     /// width, height, steps, cfg_scale, seed, subseed, sampler_name, batch_size, ...).
     /// horaed sets `prompt` in them, `batch_size` when `imageCount` is sent,
     /// and `reference_b64` and `denoising_strength` for image-to-image.
     #[schema(value_type = Object)]
     pub settings: Option<serde_json::Value>,
-    /// How many pictures, 1 to 4. Without it, batch_size × n_iter from `settings`.
+    /// How many pictures, 1 to 4 (a larger number is taken as 4). Without it, batch_size × n_iter from `settings`.
     pub image_count: Option<u32>,
     /// The Pan ImageSet the pictures join.
     #[schema(example = "my-set")]

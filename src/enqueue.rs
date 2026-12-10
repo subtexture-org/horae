@@ -3,12 +3,12 @@
 //! answer is `{"id": ...}`, the queue item's id. The store is named by org
 //! and store only (the Subtexture Standard).
 //!
-//! Taken: three request kinds:
-//!   render_see          prompt (or chevron) -> image at step render
-//!   compose_render_see  conversation / chevron / compose text -> image at step compose
+//! Taken: two request kinds:
+//!   render_see          prompt -> image at step render
 //!   see_only            image-b64 (a shared picture) -> image at step deliver
-//! Refused with the reason named: img2img, raw, recaption_embed, update_meta.
-//! Nothing here does them.
+//! Refused with the reason named: compose_render_see and a render_see with a
+//! chevron and no prompt (horaed does not compose a prompt yet), and img2img,
+//! raw, recaption_embed, update_meta. Nothing here does them.
 //!
 //! Priority is the door's, derived from (origin, mode, shotlist-id); one a
 //! caller sends is ignored and logged. The caller's copia origin is kept in
@@ -39,9 +39,8 @@ fn refuse(code: StatusCode, error: &str, detail: impl ToString) -> Response {
 #[allow(dead_code)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 /// The enqueue body, kebab-case (underscores also taken).
-/// `mode` picks what is required: render_see needs prompt or chevron;
-/// compose_render_see needs conversation-chunk, chevron or compose-text;
-/// see_only needs image-b64 (a PNG, JPEG or WebP, base64). Unknown fields are refused.
+/// `mode` picks what is required: render_see needs prompt; see_only needs
+/// image-b64 (a PNG, JPEG or WebP, base64). Unknown fields are refused.
 pub struct Body {
     #[serde(default)] origin: String,
     #[serde(default)] mode: String,
@@ -121,17 +120,16 @@ fn validate(b: &Body) -> Result<Step, String> {
         }
     }
     match b.mode.as_str() {
-        "compose_render_see" if filled(&b.conversation_chunk).or(filled(&b.chevron)).or(filled(&b.compose_text)).is_some() => Ok(Step::Compose),
-        "compose_render_see" => Err("compose_render_see requires one of: conversation-chunk, chevron, compose-text".into()),
+        "compose_render_see" => Err(crate::item::NO_COMPOSE.into()),
         "render_see" if filled(&b.prompt).is_some() => Ok(Step::Render),
         // A chevron alone has to be turned into a prompt first.
-        "render_see" if filled(&b.chevron).is_some() => Ok(Step::Compose),
-        "render_see" => Err("render_see requires: prompt or chevron".into()),
+        "render_see" if filled(&b.chevron).is_some() => Err(crate::item::NO_COMPOSE.into()),
+        "render_see" => Err("render_see requires: prompt".into()),
         "see_only" if filled(&b.image_b64).is_some() => Ok(Step::Deliver),
         "see_only" => Err("see_only requires staged image bytes (image-b64)".into()),
         m @ ("img2img" | "raw" | "recaption_embed" | "update_meta") =>
             Err(format!("mode {m:?} is not supported by horaed")),
-        other => Err(format!("unknown mode (kind) {other:?}; expected one of: compose_render_see, render_see, see_only")),
+        other => Err(format!("unknown mode (kind) {other:?}; expected one of: render_see, see_only")),
     }
 }
 
@@ -205,7 +203,11 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
 
     let at = now();
     let id = new_id();
-    let mut payload = fold(&b);
+    let mut payload = serde_json::Value::Object(fold(&b));
+    if let Err(why) = crate::item::clean_payload(&mut payload) {
+        return refuse(StatusCode::BAD_REQUEST, "enqueue_invalid", why);
+    }
+    let serde_json::Value::Object(mut payload) = payload else { unreachable!() };
     if let Some((bytes, ext)) = staged {
         let moment = payload.get("momentId").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
         let path = soul.spool.join(format!("{moment}.{ext}"));
@@ -216,7 +218,7 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
             "path": path.display().to_string(), "moment": moment, "spooledDate": copia::pan_date(&at),
         }]));
     }
-    let item = QueueItem {
+    let mut item = QueueItem {
         id, title: None, description: None, created_date: at, updated_date: at,
         related_to_id: Vec::new(), process: Process::Image, origin: horae_origin(&b.origin),
         status: Status::Queued, step: Some(step),
@@ -224,7 +226,6 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
         claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
         payload: serde_json::Value::Object(payload),
     };
-    let mut item = item;
     seen.stamp(&mut item.payload);
     let (origin, mode) = (b.origin.clone(), b.mode.clone());
     let token = seen.1.clone();

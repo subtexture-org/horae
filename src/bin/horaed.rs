@@ -66,7 +66,9 @@ async fn follow_squad(syrinx: String, souls: horae::soul::Souls) {
                 }
                 answered = true;
                 said_down = false;
-                for root in folders.into_iter().filter(|r| !souls.has_folder(r)) {
+                // Compared as Soul::open keeps them: with links resolved.
+                let folders = folders.into_iter().map(|r| r.canonicalize().unwrap_or(r));
+                for root in folders.filter(|r| !souls.has_folder(r)) {
                     let opened = tokio::task::spawn_blocking({
                         let root = root.clone();
                         move || horae::soul::Soul::open(&root)

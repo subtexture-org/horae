@@ -45,7 +45,7 @@ pub struct QueueItem {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
-    #[serde(default)]
+    #[serde(default = "default_priority")]
     pub priority: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_date: Option<DateTime<FixedOffset>>,
@@ -62,6 +62,11 @@ pub struct QueueItem {
     #[schema(value_type = Object)]
     pub payload: serde_json::Value,
 }
+
+/// The lane of an item that names none: asked for now, not urgent, not bulk.
+pub const DEFAULT_PRIORITY: i64 = 1;
+
+fn default_priority() -> i64 { DEFAULT_PRIORITY }
 
 pub fn now() -> DateTime<FixedOffset> {
     Local::now().fixed_offset()
@@ -150,21 +155,44 @@ impl QueueItem {
     }
 }
 
-/// Where a new item starts: an image with a prompt at render, an image with
-/// a conversation at compose, a clip with a prompt and a start still at
-/// render; dreams with no step yet. The one rule for every way in (the
-/// queue route, the enqueue route, a dropped file).
+/// Why a request that would wait at step compose is refused: nothing in
+/// horaed composes a prompt yet, so the item would wait for ever.
+pub const NO_COMPOSE: &str = "horaed cannot compose a prompt yet (from a conversation or a chevron); send payload.prompt";
+
+/// Where a new item starts: an image or a clip with what it needs, at
+/// render. What nothing can work on yet is refused here, so it never waits
+/// for ever: an image with no prompt (it would need composing) and a dream.
+/// The one rule for every way in (the queue route and a dropped file; the
+/// enqueue route keeps to it in its own check).
 pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Option<Step>, String> {
     let has = |k: &str| payload.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty());
     match process {
         Process::Image if has("prompt") => Ok(Some(Step::Render)),
-        Process::Image if has("conversation") => Ok(Some(Step::Compose)),
-        Process::Image => Err("an image item needs payload.prompt or payload.conversation".into()),
+        Process::Image if has("conversation") || has("chevron") => Err(NO_COMPOSE.into()),
+        Process::Image => Err("an image item needs payload.prompt".into()),
         Process::Clip => match crate::clip::missing(payload) {
             None => Ok(Some(Step::Render)),
             Some(m) => Err(format!("a clip item needs {m}")),
         },
-        Process::Dream => Ok(None),
+        Process::Dream => Err("horaed cannot run a dream yet".into()),
+    }
+}
+
+/// The payload keys horaed writes itself as it works. A caller never sets
+/// them: one naming files on a render server, a job to wait on or who asked
+/// would be believed.
+pub const OWN_KEYS: [&str; 8] = ["spool", "delivered", "comfyJob", "comfyFiles", "renderedOn", "tokenRefused", "requestedBy", "requestedThrough"];
+
+/// Make a caller's payload safe to keep: horaed's own keys are dropped, and
+/// a `momentId` must be an id (it becomes a file name and part of an
+/// address).
+pub fn clean_payload(payload: &mut serde_json::Value) -> Result<(), String> {
+    let Some(obj) = payload.as_object_mut() else { return Ok(()) };
+    for k in OWN_KEYS { obj.remove(k); }
+    match obj.get("momentId") {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(serde_json::Value::String(m)) if valid_id(m) => Ok(()),
+        Some(_) => Err("payload.momentId must be 1 to 64 of a-z and 0-9".into()),
     }
 }
 

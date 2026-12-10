@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 const WORKFLOW: &str = include_str!("../workflows/image-to-video.json");
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
+/// Polls in a row with no usable answer before a clip is given up on.
+const MISSED_POLLS: u32 = 12;
 const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 
 /// What a clip request must carry; a `seed` and `setId` may come with it.
@@ -241,17 +243,24 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
     let limit = Duration::from_secs(cfg.clip_timeout_secs);
     let mut began = Instant::now();
     let mut gone = 0;
+    let mut missed = 0;
     loop {
         std::thread::sleep(POLL);
+        // One missed poll is not a failure. A minute of them is: nothing can
+        // be learned about the job, so the clip goes back in line.
+        if missed >= MISSED_POLLS {
+            return Err(Failure::Bounce(format!("no answer about job {pid} on {server} for {} polls", missed)));
+        }
         let resp = match http.get(gen(cfg, &format!("on/{server}/history/{pid}"))).timeout(FETCH_TIMEOUT).send() {
             Ok(r) => r,
-            Err(_) => continue, // a missed poll is not a failure; the time limit still holds
+            Err(_) => { missed += 1; continue }
         };
         if resp.status().as_u16() == 503 {
             // The server went away with the clip on it. Nothing to fetch.
             return Err(Failure::Bounce(format!("{server} stopped answering while rendering")));
         }
-        let Ok(h) = resp.json::<serde_json::Value>() else { continue };
+        let Ok(h) = resp.json::<serde_json::Value>() else { missed += 1; continue };
+        missed = 0;
         let Some(job) = h.get(pid) else {
             // {} until it finishes, and for ever for a job the server lost.
             match place(cfg, http, server, pid) {
@@ -446,8 +455,18 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
 fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, n)) = *seen { if at.elapsed() < Duration::from_secs(30) { return n; } }
+    // The lock is held only to read and write the kept answer, never across
+    // the request: the thread that finds it stale marks it fresh, so the
+    // others go on with the last count while it asks.
+    let lock = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut seen = lock();
+        match *seen {
+            Some((at, n)) if at.elapsed() < Duration::from_secs(30) => return n,
+            Some((_, n)) => *seen = Some((Instant::now(), n)),
+            None => *seen = Some((Instant::now(), 2)),
+        }
+    }
     let answer = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
         .and_then(|r| r.json::<serde_json::Value>().ok());
     let up = answer.as_ref()
@@ -455,7 +474,7 @@ fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
         .unwrap_or(1);
     crate::status::clip_servers(answer);
     let n = (2 * up).max(1);
-    *seen = Some((Instant::now(), n));
+    *lock() = Some((Instant::now(), n));
     n
 }
 

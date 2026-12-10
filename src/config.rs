@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 #[derive(Deserialize, Clone, Debug)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// horaed's HTTP port.
     pub port: u16,
@@ -60,7 +60,8 @@ pub fn path() -> PathBuf {
 }
 
 /// The config file, or every default when there is none. A file that is there
-/// but will not parse is an error: a typo must never fall back silently.
+/// but will not parse, or names a key horaed does not have, is an error: a
+/// typo must never fall back silently.
 pub fn load() -> anyhow::Result<Config> {
     let p = path();
     match std::fs::read_to_string(&p) {

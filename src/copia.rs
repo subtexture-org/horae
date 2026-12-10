@@ -39,23 +39,23 @@ pub fn moment_ids(base: &str, count: usize) -> Vec<String> {
     if count <= 1 { vec![base.to_string()] } else { (1..=count).map(|n| format!("{base}-{n}-{count}")).collect() }
 }
 
-/// horae:origin's four words, as copia:origin's declared values. Anything
-/// the payload names explicitly (`copiaOrigin`) wins if it is a declared value.
+/// copia:origin's declared values. One the payload names (`copiaOrigin`)
+/// wins when it is declared; otherwise the item's own origin, in copia's word.
 const COPIA_ORIGINS: &[&str] = &[
     "conversational", "conversational-private", "nocturne", "dream", "ui-request", "direct-prompt",
     "direct-chevron", "direct-raw", "composed-chevron", "composed-prompt", "claude-code-share", "import",
 ];
 
-fn copia_origin(item: &QueueItem) -> Option<String> {
-    if let Some(o) = item.payload.get("copiaOrigin").and_then(|v| v.as_str()) {
-        return COPIA_ORIGINS.contains(&o).then(|| o.to_string());
+fn copia_origin(item: &QueueItem) -> String {
+    if let Some(o) = item.payload.get("copiaOrigin").and_then(|v| v.as_str()).filter(|o| COPIA_ORIGINS.contains(o)) {
+        return o.to_string();
     }
-    Some(match item.origin {
+    (match item.origin {
         Origin::Direct => "direct-prompt",
         Origin::Conversational => "conversational",
         Origin::Chevron => "direct-chevron",
         Origin::Import => "import",
-    }.to_string())
+    }).to_string()
 }
 
 /// XML text: escaped, and with the control characters XML 1.0 forbids
@@ -90,9 +90,7 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     let mut lines = vec![format!(
         "  <rdf:Description rdf:about=\"{}\" xmlns:rdf=\"{RDF_NS}\" xmlns:copia=\"{COPIA_NS}\">",
         xml_text(&moment_iri(moment)))];
-    if let Some(o) = copia_origin(item) {
-        lines.push(literal("copia:origin", &o));
-    }
+    lines.push(literal("copia:origin", &copia_origin(item)));
     if let Some(c) = item.payload.get("chevron").and_then(|v| v.as_str()).filter(|c| !c.is_empty()) {
         lines.push(literal("copia:chevronString", c)); // verbatim, no trimming
     }

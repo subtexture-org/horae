@@ -114,7 +114,7 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
         Ok(caller) => {
             // The token itself, kept only when it checked out: horaed passes
             // it on to pand with the delivery.
-            let token = caller.as_ref().and(authorization).and_then(|a| a.strip_prefix("Bearer ")).map(|t| t.trim().to_string());
+            let token = caller.as_ref().and(authorization).and_then(|a| a.split_once(' ')).map(|(_, t)| t.trim().to_string());
             req.extensions_mut().insert(Seen(caller, token));
             next.run(req).await
         }
@@ -190,7 +190,7 @@ async fn health(State(app): State<Shared>) -> Response {
 async fn stores(State(app): State<Shared>) -> Response {
     Json(app.souls.list().iter().map(|s| serde_json::json!({
         "org": s.org, "store": s.name, "base": s.base, "folder": s.root,
-        "as_of": { "loaded": app.started.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
+        "as_of": { "loaded": s.loaded.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
     })).collect::<Vec<_>>()).into_response()
 }
 
@@ -215,27 +215,27 @@ pub struct NewItem {
 
 #[utoipa::path(post, path = "/horae/{org}/{store}/queue", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
     request_body = NewItem,
-    description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields.",
+    description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields. Refused too: process dream, and an image with no prompt (horaed does not compose yet). Keys horaed writes itself (spool, delivered, comfyJob, comfyFiles, renderedOn, tokenRefused, requestedBy, requestedThrough) are dropped from a sent payload.",
     responses((status = 201, body = crate::item::QueueItem), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
 async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
     if !new.payload.is_null() && !new.payload.is_object() {
         return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
     }
-    let step = match crate::item::first_step(new.process, &new.payload) {
+    let mut payload = if new.payload.is_null() { serde_json::json!({}) } else { new.payload };
+    let step = match crate::item::clean_payload(&mut payload).and_then(|_| crate::item::first_step(new.process, &payload)) {
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
     let at = now();
-    let item = QueueItem {
+    let mut item = QueueItem {
         id: new_id(), title: new.title, description: new.description,
         created_date: at, updated_date: at, related_to_id: new.related_to_id,
         process: new.process, origin: new.origin.unwrap_or(Origin::Direct),
-        status: Status::Queued, step, priority: new.priority.unwrap_or(1),
+        status: Status::Queued, step, priority: new.priority.unwrap_or(crate::item::DEFAULT_PRIORITY),
         claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
-        payload: if new.payload.is_null() { serde_json::json!({}) } else { new.payload },
+        payload,
     };
-    let mut item = item;
     seen.stamp(&mut item.payload);
     let token = seen.1.clone();
     match tokio::task::spawn_blocking(move || soul.add_with_token(item, token.as_deref())).await {
@@ -288,6 +288,9 @@ async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, 
 async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
     let id = (org, store);
     let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    if soul.get(&item).is_none() {
+        return error(StatusCode::NOT_FOUND, format!("no queue item {item}"));
+    }
     let result = tokio::task::spawn_blocking(move || soul.update(&item, |i| {
         if i.status != Status::Queued {
             anyhow::bail!("only a queued item can be cancelled; this one is {}", i.status.as_str());
