@@ -1,6 +1,7 @@
 //! horae — shared pieces of Horae: where its state lives, and
 //! the ontology it is built from.
 
+pub mod access;
 pub mod api;
 pub mod clip;
 pub mod config;
@@ -8,6 +9,7 @@ pub mod copia;
 pub mod enqueue;
 pub mod http;
 pub mod item;
+pub mod service_token;
 pub mod soul;
 pub mod status;
 pub mod worker;

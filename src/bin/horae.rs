@@ -1,16 +1,34 @@
-//! horae — the command line. `horae start` brings everything up, `horae stop`
-//! takes everything down. `horae query '<id>'` runs a stored query and
-//! `horae sparql "<text>"` runs SPARQL you type, both against the calling
+//! horae — the command line. `horae daemon` (`start`, `stop`, `restart`,
+//! `status`, `run`) manages `horaed`. `horae query '<id>'` runs a stored query
+//! and `horae sparql "<text>"` runs SPARQL you type, both against the calling
 //! soul's queue.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+fn daemon_binary() -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(me.with_file_name("horaed"))
+}
 
 fn running_pid() -> Option<u32> {
     let pid: u32 = fs::read_to_string(horae::pid_file()).ok()?.trim().parse().ok()?;
     let alive = Command::new("kill").args(["-0", &pid.to_string()])
         .stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
     alive.then_some(pid)
+}
+
+fn run_foreground() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let pid_file = horae::pid_file();
+    if let Some(dir) = pid_file.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&pid_file, std::process::id().to_string());
+    let daemon = daemon_binary()?;
+    let err = Command::new(&daemon).exec();
+    Err(format!("could not exec {}: {err}", daemon.display()))
 }
 
 fn start() -> Result<(), String> {
@@ -25,8 +43,7 @@ fn start() -> Result<(), String> {
     }
     let log = fs::OpenOptions::new().create(true).append(true)
         .open(horae::log_file()).map_err(|e| e.to_string())?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let daemon = me.with_file_name("horaed");
+    let daemon = daemon_binary()?;
     let child = Command::new(&daemon)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -57,6 +74,86 @@ fn stop() -> Result<(), String> {
     Ok(())
 }
 
+fn restart() -> Result<(), String> {
+    stop()?;
+    start()
+}
+
+fn status(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else {
+            return Err(format!("unknown option {a:?}; usage: horae status [--json]"));
+        }
+    }
+    let pid = running_pid();
+    let base = horaed_url();
+    let url = format!("{}/horae/health", base.trim_end_matches('/'));
+    let http = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = match http.get(&url).send() {
+        Ok(r) => r,
+        Err(e) => return match pid {
+            Some(p) => Err(format!("horaed is running (pid {p}), no health answer at {url}: {e}")),
+            None => Err(format!("horaed is not running (no answer at {url})")),
+        },
+    };
+    let code = resp.status();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !code.is_success() {
+        return match pid {
+            Some(p) => Err(format!("horaed (pid {p}) answered {code} at {url}")),
+            None => Err(format!("horaed answered {code} at {url}")),
+        };
+    }
+    let v: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| format!("health answer at {url} is not JSON: {e}"))?;
+    if v.get("ok") == Some(&serde_json::Value::Bool(false)) {
+        return Err(format!("horaed reported unhealthy at {url}: {body}"));
+    }
+    if json {
+        print!("{body}");
+        if !body.ends_with('\n') { println!(); }
+        return Ok(());
+    }
+    let who = match pid {
+        Some(p) => format!("horaed running (pid {p})"),
+        None => "horaed running".to_string(),
+    };
+    let ver = v["version"].as_str().unwrap_or("?");
+    let mode = v["authMode"].as_str().unwrap_or("unknown");
+    let would_refuse = v["wouldRefuse"].as_u64().unwrap_or(0);
+    let stores = v["stores"].as_array().map(|a| a.len()).unwrap_or(0);
+    let img_q = v["images"]["queued"].as_u64().unwrap_or(0);
+    let clip_q = v["clips"]["queued"].as_u64().unwrap_or(0);
+    let mut summary = format!(
+        "{who} at {base} — v{ver}, auth {mode} (wouldRefuse {would_refuse}), stores {stores}, images queued {img_q}, clips queued {clip_q}"
+    );
+    if let Some(secs) = v["oldestWaitingSecs"].as_i64() {
+        summary.push_str(&format!(", oldest waiting {secs}s"));
+    }
+    println!("{summary}");
+    Ok(())
+}
+
+fn daemon(args: &[String]) -> Result<(), String> {
+    let sub = args.first().map(String::as_str).unwrap_or_default();
+    let rest = args.get(1..).unwrap_or(&[]);
+    match sub {
+        "run" => run_foreground(),
+        "start" => start(),
+        "stop" => stop(),
+        "restart" => restart(),
+        "status" => status(rest),
+        "help" | "--help" | "-h" => { print!("{HELP}"); Ok(()) }
+        _ => { eprint!("{HELP}"); std::process::exit(2) }
+    }
+}
+
 const HELP: &str = "\
 horae: Horae's command line.
 
@@ -65,8 +162,12 @@ horae: Horae's command line.
   The id is the query's own, brackets included: '<soul/Query/recent>'.
 
 usage:
-  horae start                                 start horaed
-  horae stop                                  stop horaed
+  horae daemon run                            run horaed in the foreground
+  horae daemon start | horae start            start horaed in the background
+  horae daemon stop | horae stop              stop horaed
+  horae daemon restart | horae restart        restart horaed
+  horae daemon status [--json] | horae status [--json]
+                                              check running pid and /horae/health
   horae query                                 list your stored queries (id, service, title)
   horae query '<id>' [name=value ...] [--json]
                                               run a stored horae query against your queue
@@ -250,6 +351,9 @@ fn main() {
     let result = match cmd.as_str() {
         "start" => start(),
         "stop" => stop(),
+        "restart" => restart(),
+        "status" => status(rest),
+        "daemon" => daemon(rest),
         "query" => query(rest),
         "sparql" => sparql(rest),
         "help" | "--help" | "-h" => { print!("{HELP}"); return }

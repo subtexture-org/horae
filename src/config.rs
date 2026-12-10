@@ -1,8 +1,9 @@
-//! Horae's config file. Every tunable lives here; nothing else. With no file,
-//! every value takes its default.
+//! Horae's config file (`~/.config/subtexture/horae/config.toml`), plus shared
+//! `[ports]` defaults from `~/.config/subtexture/config.toml` and store
+//! folders from `~/.config/subtexture/stores.toml`.
 
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -32,7 +33,7 @@ pub struct Config {
     /// host's `jwks.json` (`~/.config/subtexture/identity/`); `off` checks nothing.
     pub identity: String,
     /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
-    /// horaed learns which souls it serves; horaed keeps no list of its own.
+    /// horaed learns which souls it serves, alongside `stores.toml`.
     /// horaed starts without it and adds souls when it answers.
     pub syrinx_url: String,
 }
@@ -54,19 +55,149 @@ impl Default for Config {
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct OwnConfig {
+    port: Option<u16>,
+    render_url: Option<String>,
+    pan_url: Option<String>,
+    deliver: Option<bool>,
+    max_attempts: Option<u32>,
+    image_workers: Option<usize>,
+    clip_workers: Option<usize>,
+    clip_timeout_secs: Option<u64>,
+    identity: Option<String>,
+    syrinx_url: Option<String>,
+}
+
+#[derive(Default)]
+struct GlobalPorts {
+    horae: Option<u16>,
+    iris: Option<u16>,
+    pan: Option<u16>,
+    syrinx: Option<u16>,
+}
+
+fn read_global_ports(global_file: &Path) -> GlobalPorts {
+    let Ok(text) = std::fs::read_to_string(global_file) else {
+        return GlobalPorts::default();
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return GlobalPorts::default();
+    };
+    let Some(ports) = value.get("ports").and_then(|v| v.as_table()) else {
+        return GlobalPorts::default();
+    };
+    let port_of = |name: &str| {
+        ports.get(name).and_then(|v| v.as_integer()).and_then(|n| u16::try_from(n).ok())
+    };
+    GlobalPorts {
+        horae: port_of("horae"),
+        iris: port_of("iris"),
+        pan: port_of("pan"),
+        syrinx: port_of("syrinx"),
+    }
+}
+
 /// `~/.config/subtexture/horae/config.toml` (or under `$SUBTEXTURE_CONFIG_DIR`).
 pub fn path() -> PathBuf {
     crate::paths().subtexture_app_config_file("horae")
 }
 
-/// The config file, or every default when there is none. A file that is there
-/// but will not parse, or names a key horaed does not have, is an error: a
-/// typo must never fall back silently.
+/// Load Horae's configuration from `paths`: Horae's own `horae/config.toml`
+/// wins first, then `[ports]` in Subtexture's shared `config.toml`, then the
+/// built-in defaults. A `horae/config.toml` that will not parse, or names an
+/// unknown key, is an error so a typo never falls back quietly.
+pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config> {
+    let p = paths.subtexture_app_config_file("horae");
+    let own: OwnConfig = match std::fs::read_to_string(&p) {
+        Ok(text) => toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OwnConfig::default(),
+        Err(e) => return Err(anyhow::anyhow!("cannot read {}: {e}", p.display())),
+    };
+    let ports = read_global_ports(&paths.global_config_file());
+    let defaults = Config::default();
+    let local = |p: u16| format!("http://127.0.0.1:{p}");
+    Ok(Config {
+        port: own.port.or(ports.horae).unwrap_or(defaults.port),
+        render_url: own.render_url.or_else(|| ports.iris.map(local)).unwrap_or(defaults.render_url),
+        pan_url: own.pan_url.or_else(|| ports.pan.map(local)).unwrap_or(defaults.pan_url),
+        deliver: own.deliver.unwrap_or(defaults.deliver),
+        max_attempts: own.max_attempts.unwrap_or(defaults.max_attempts),
+        image_workers: own.image_workers.unwrap_or(defaults.image_workers),
+        clip_workers: own.clip_workers.unwrap_or(defaults.clip_workers),
+        clip_timeout_secs: own.clip_timeout_secs.unwrap_or(defaults.clip_timeout_secs),
+        identity: own.identity.unwrap_or(defaults.identity),
+        syrinx_url: own.syrinx_url.or_else(|| ports.syrinx.map(local)).unwrap_or(defaults.syrinx_url),
+    })
+}
+
+/// The config file, shared `[ports]` defaults, or every built-in default when
+/// neither file is present.
 pub fn load() -> anyhow::Result<Config> {
-    let p = path();
-    match std::fs::read_to_string(&p) {
-        Ok(text) => toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(anyhow::anyhow!("cannot read {}: {e}", p.display())),
+    load_for_paths(&crate::paths())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoreEntry {
+    Path(String),
+    Table {
+        path: Option<String>,
+        folder: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Default)]
+struct StoresRegistry {
+    #[serde(default)]
+    stores: Vec<StoreEntry>,
+}
+
+fn expand_home(raw: &str, home: &Path) -> PathBuf {
+    if raw == "~" {
+        return home.to_path_buf();
     }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+/// Store folders listed in `~/.config/subtexture/stores.toml` (`[[stores]] path = "..."`
+/// or `stores = ["..."]`), so `horaed` serves registered souls even before
+/// `syrinx` answers.
+pub fn registered_stores(paths: &tessera::SubtexturePaths) -> Vec<PathBuf> {
+    let file = paths.stores_registry_file();
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    let parsed: StoresRegistry = match toml::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("horaed: {} could not be read ({e})", file.display());
+            return Vec::new();
+        }
+    };
+    let home = paths.home_dir();
+    let mut out = Vec::new();
+    for entry in parsed.stores {
+        let raw = match entry {
+            StoreEntry::Path(s) => Some(s),
+            StoreEntry::Table { path, folder } => path.or(folder),
+        };
+        let Some(raw) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let mut dir = expand_home(&raw, home);
+        if dir.file_name().and_then(|n| n.to_str()) == Some(".pan") {
+            if let Some(parent) = dir.parent() {
+                dir = parent.to_path_buf();
+            }
+        }
+        if dir.exists() && !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
 }

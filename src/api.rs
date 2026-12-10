@@ -47,12 +47,27 @@ pub struct StoreCounts {
 }
 
 #[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
+    pub ok: bool,
     #[schema(example = "horaed")]
     pub service: String,
     pub version: String,
+    pub port: u16,
     /// When this horaed started (RFC 3339).
     pub started: String,
+    /// When this horaed started (RFC 3339), standard daemon field name.
+    pub started_at: String,
+    /// Active authorization mode (`permissive` or `enforced`).
+    pub auth_mode: String,
+    /// Requests let through in permissive mode that enforced mode would have refused.
+    pub would_refuse: u64,
+    /// Age in seconds of the oldest queued or running item at step `render` or
+    /// `deliver` (excluding parked `compose` items); null when nothing active waits.
+    pub oldest_waiting_secs: Option<i64>,
+    /// Most recent upstream answers from Iris (`irisRender` and `irisClips`).
+    #[schema(value_type = Object)]
+    pub upstream_last_answer: serde_json::Value,
     pub images: Work,
     pub clips: Work,
     /// Both processes together in the shared health-panel shape: bucketSeconds,
@@ -131,9 +146,13 @@ pub struct StoreInfo {
     /// The store's address space.
     #[schema(example = "https://repolex.ai/example-squad/alice/")]
     pub base: String,
-    /// The soul folder the queue lives in.
-    pub folder: String,
+    /// The soul folder the queue lives in; omitted when the caller may not read the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub as_of: AsOf,
+    /// Named-graph access descriptors for this store.
+    #[schema(value_type = Vec<Object>)]
+    pub graphs: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize, ToSchema)]
