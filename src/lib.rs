@@ -34,14 +34,6 @@ pub fn query_index() -> Result<calamus::Index, String> {
         .map_err(|e| format!("ontology would not index: {e}"))
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_ontology_indexes() {
-        super::query_index().expect("subtexture.ttl + horae.ttl build a calamus index");
-    }
-}
-
 /// Where Subtexture keeps config, identity and state, as every daemon in the
 /// stack resolves it (tessera).
 pub fn paths() -> tessera::SubtexturePaths {
@@ -56,4 +48,12 @@ pub fn pid_file() -> std::path::PathBuf {
 /// `~/.local/state/subtexture/logs/horaed.log`.
 pub fn log_file() -> std::path::PathBuf {
     paths().log_file("horaed")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_ontology_indexes() {
+        super::query_index().expect("subtexture.ttl + horae.ttl build a calamus index");
+    }
 }

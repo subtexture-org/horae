@@ -111,7 +111,7 @@ fn window(process: Process) -> (i64, Vec<Bucket>) {
 }
 
 fn mean(n: u64, ms: u64) -> Option<u64> {
-    if n == 0 { None } else { Some(ms / n) }
+    ms.checked_div(n)
 }
 
 /// The last two hours for one process: totals, and the 24 five-minute
