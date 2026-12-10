@@ -322,11 +322,7 @@ async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, axum:
         Some(Err(e)) => return error(StatusCode::BAD_REQUEST, format!("since: {e}")),
     };
     let snapshot = now();
-    let mut items = soul.list();
-    if let Some(t) = since {
-        items.retain(|i| i.updated_date >= t);
-        items.sort_by_key(|i| i.updated_date);
-    }
+    let items = soul.list(since);
     Json(serde_json::json!({ "snapshot": snapshot.to_rfc3339(), "store": soul.pan_store(), "items": items })).into_response()
 }
 
