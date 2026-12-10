@@ -403,8 +403,14 @@ impl Soul {
         }
         if item.payload.is_null() { item.payload = serde_json::json!({}); }
         crate::item::clean_payload(&mut item.payload)?;
-        if item.step.is_none() && item.status == Status::Queued {
-            item.step = first_step(item.process, &item.payload)?;
+        if item.status == Status::Queued {
+            // A named step is kept, but never one nothing runs: the same
+            // work the HTTP door refuses is refused here too.
+            if item.process == Process::Dream || item.step == Some(Step::Compose) {
+                return Err(first_step(item.process, &item.payload).err()
+                    .unwrap_or_else(|| "step compose: Horae cannot compose a prompt".into()));
+            }
+            if item.step.is_none() { item.step = first_step(item.process, &item.payload)?; }
         }
         Ok(item)
     }

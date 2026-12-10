@@ -170,6 +170,22 @@ fn a_dropped_file_is_taken_through_the_same_door() {
     assert_eq!(got.priority, 1);
     assert!(got.payload.get("comfyFiles").is_none());
     assert!(soul.get("dream1").is_none());
+    // Naming a step does not get past the door: dream and compose are still refused.
+    std::fs::write(files.join("dream2.json"), serde_json::json!({
+        "id": "dream2", "createdDate": at, "process": "dream", "origin": "direct", "step": "render",
+    }).to_string()).unwrap();
+    std::fs::write(files.join("comp1.json"), serde_json::json!({
+        "id": "comp1", "createdDate": at, "process": "image", "origin": "conversational", "step": "compose",
+        "payload": {"conversation": "c"},
+    }).to_string()).unwrap();
+    std::fs::write(files.join("named1.json"), serde_json::json!({
+        "id": "named1", "createdDate": at, "process": "image", "origin": "direct", "step": "render",
+        "payload": {"prompt": "p"},
+    }).to_string()).unwrap();
+    assert_eq!(soul.pickup().unwrap(), 1);
+    assert_eq!(soul.get("named1").unwrap().step, Some(Step::Render));
+    assert!(soul.get("dream2").is_none());
+    assert!(soul.get("comp1").is_none());
 }
 
 /// An origin copia does not declare falls back to the item's own.

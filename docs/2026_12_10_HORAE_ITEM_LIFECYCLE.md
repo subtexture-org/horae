@@ -13,7 +13,7 @@ happening to it. The step says which stage it is at.
 
 | Step | Meaning |
 |---|---|
-| `compose` | Needs a prompt written for it. No worker takes items at this step, and the door never puts an item here. An item is at `compose` only if its file was written that way. |
+| `compose` | Needs a prompt written for it. No worker takes items at this step, and no door puts an item here. |
 | `render` | Waiting for, or at, a render server. |
 | `deliver` | Rendered (or imported). The result is in `.horae/spool/`, waiting to go to pand. |
 
@@ -39,8 +39,7 @@ the picture it carries is already in the spool.
 ## What the door refuses
 
 `POST /queue`, `POST /enqueue` and the file drop refuse work that nothing in
-Horae can do, so it never waits for ever. (The file drop checks this only when
-the file names no `step`; see [the file drop](#the-file-drop).) Refused:
+Horae can do, so it never waits for ever. Refused:
 
 - `process: "dream"`.
 - An image with no `prompt`. If it has a `conversation` or `chevron` instead,
@@ -220,7 +219,8 @@ then rename it to `{id}.json`, so horaed never reads half a file.
   `queued`. A `running` status is set back to `queued`.
 - The payload is cleaned the same way as at the HTTP door.
 - When `step` is left out, the door decides it, and refuses what it refuses
-  over HTTP. When the file names a `step`, it is kept as given.
+  over HTTP. A `step` the file names is kept, except `compose`, which is
+  refused; a `dream` item is refused whatever its step.
 - Only ids horaed does not already hold are taken.
 
 A file that cannot be taken is left untouched and named once in the log.
