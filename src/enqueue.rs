@@ -32,10 +32,9 @@ fn refuse(code: StatusCode, error: &str, detail: impl ToString) -> Response {
     (code, Json(serde_json::json!({ "error": error, "detail": detail }))).into_response()
 }
 
-/// Fields a caller may send. Some are accepted only so an old caller is not
-/// refused, and are not read (image-path, raw-request, fields). Each name
-/// is taken with dashes or underscores; the render
-/// settings are `render_payload` on the wire.
+/// Fields a caller may send. Each name is taken with dashes or underscores;
+/// the render settings are `render_payload` on the wire. image-path,
+/// raw-request and fields are accepted and not read.
 #[derive(Deserialize, Default, utoipa::ToSchema)]
 #[allow(dead_code)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -111,7 +110,7 @@ fn horae_origin(copia: &str) -> Origin {
 /// Which step the request starts at, or why it is refused.
 fn validate(b: &Body) -> Result<Step, String> {
     if filled(&b.i2i_source_img).is_some() {
-        return Err("i2i-source-img is retired; send start-image, the start picture's Pan id".into());
+        return Err("i2i-source-img is not supported; send start-image, the start picture's Pan id".into());
     }
     if let Some(s) = b.denoising_strength {
         if filled(&b.start_image).is_none() {
@@ -131,7 +130,7 @@ fn validate(b: &Body) -> Result<Step, String> {
         "see_only" if filled(&b.image_b64).is_some() => Ok(Step::Deliver),
         "see_only" => Err("see_only requires staged image bytes (image-b64)".into()),
         m @ ("img2img" | "raw" | "recaption_embed" | "update_meta") =>
-            Err(format!("mode {m:?} is not taken by horaed (none was sent in the month before the port)")),
+            Err(format!("mode {m:?} is not supported by horaed")),
         other => Err(format!("unknown mode (kind) {other:?}; expected one of: compose_render_see, render_see, see_only")),
     }
 }

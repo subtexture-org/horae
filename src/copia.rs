@@ -20,7 +20,7 @@ use chrono::{DateTime, FixedOffset};
 pub const COPIA_NS: &str = "https://repolex.ai/ontology/copia/";
 pub const PAN_NS: &str = "https://repolex.ai/ontology/pan/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-/// pand still stores Moments under the old full form; stays until Pan migrates.
+/// Moments' global address space: pand stores a Moment under this full form.
 pub const COPIA_BASE: &str = "https://repolex.ai/copia/";
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -35,7 +35,6 @@ pub fn moment_iri(token: &str) -> String {
 
 /// The Moment ids for one item's pictures. One picture keeps the bare id;
 /// several get `-{n}-{total}`, so a part reads as "one of four" on sight.
-/// An interim rule, until CoPIA issues Moment ids.
 pub fn moment_ids(base: &str, count: usize) -> Vec<String> {
     if count <= 1 { vec![base.to_string()] } else { (1..=count).map(|n| format!("{base}-{n}-{count}")).collect() }
 }

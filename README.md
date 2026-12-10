@@ -104,14 +104,14 @@ POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
 | Field | Type | What it is |
 |---|---|---|
 | `prompt` | text, required | The motion prompt, sent to LTX verbatim. |
-| `startImage` | text, required | The start still in Pan: a bare id (`gtoquhei`) or `<pan/Image/gtoquhei>`. |
+| `startImage` | text, required | The start still in Pan: a bare id (`abcd1234`) or `<pan/Image/abcd1234>`. |
 | `seed` | integer, optional | The noise seed; 42 when not sent. |
 | `setId` | text, optional | The Pan VideoSet the clip joins. |
 
 ```json
 {"process": "clip", "payload": {
   "prompt": "She turns toward the window. The camera is fixed.",
-  "startImage": "<pan/Image/gtoquhei>", "seed": 42, "setId": "my-film"}}
+  "startImage": "<pan/Image/abcd1234>", "seed": 42, "setId": "my-film"}}
 ```
 
 The full interface is in horaed's Swagger (see Interface spec).

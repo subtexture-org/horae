@@ -9,7 +9,8 @@ use std::path::PathBuf;
 pub struct Config {
     /// horaed's HTTP port.
     pub port: u16,
-    /// Iris. Always Iris, never Arke.
+    /// Iris, the render gateway. horaed asks Iris for every render and never
+    /// a render server directly.
     pub render_url: String,
     /// pand.
     pub pan_url: String,
@@ -28,8 +29,7 @@ pub struct Config {
     /// counts one failed attempt.
     pub clip_timeout_secs: u64,
     /// Who is calling: `subtexture` checks tokens with tessera against the
-    /// host's `jwks.json` (`~/.config/subtexture/identity/`, or `~/.lex/identity/`
-    /// on a host that has not moved yet); `off` checks nothing.
+    /// host's `jwks.json` (`~/.config/subtexture/identity/`); `off` checks nothing.
     pub identity: String,
     /// Syrinx. The squad list (`GET /squad`: name, squad, folder) is where
     /// horaed learns which souls it serves; horaed keeps no list of its own.

@@ -2,7 +2,7 @@
 name = "horae"
 version = "0.0.1"
 edition = "2021"
-description = "Horae: the always-on work queue for Subtexture. Renders, clips and dreams, one graph per soul, queue files as the record."
+description = "Horae: the always-on work queue for Subtexture. Pictures and clips, one graph per soul, queue files as the record."
 license = "Apache-2.0"
 repository = "https://github.com/repolex-ai/horae"
 
@@ -20,10 +20,10 @@ path = "src/bin/horae.rs"
 
 [dependencies]
 # tessera: the identity check and the config/state paths every Subtexture
-# daemon shares (tr1pl3x).
+# daemon shares.
 tessera = { git = "https://github.com/repolex-ai/tessera", rev = "c0efb51917fb0f2022d4349df2dd6040e6f8edcf" }
-# oxigraph: one in-memory store per soul, rebuilt from .horae/files at start
-# (same line as pan, so cargo shares one spargebra with calamus).
+# oxigraph: one in-memory store per soul, rebuilt from .horae/files at start.
+# Same version and features as calamus, so cargo builds one copy.
 oxigraph = { version = "0.5.6", features = ["rdf-12"] }
 spargebra = "0.4"
 anyhow = "1"
@@ -35,19 +35,16 @@ chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
 base64 = "0.22"
 axum = "0.8"
-# Reading and cropping a clip's start still to its LTX ratio.
+# Reading a start still's width and height from its header.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-# The interface spec, served as Swagger like pand's: /horae/swagger-ui, /horae/api-docs/openapi.json.
+# The interface spec, served as Swagger: /horae/swagger-ui, /horae/api-docs/openapi.json.
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }
 utoipa-swagger-ui = { version = "9", features = ["axum"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
-# calamus: m4xx's shared OWL 2 QL rewrite + parameter + short-address crate,
-# so Horae speaks the same query language as pand and syrinx. Faults go to
-# m4xx; never copy its code out. Order per query: parse (store base)
-#               -> calamus::bind -> calamus::names -> calamus::rewrite -> oxigraph
-#               SparqlEvaluator::for_query; no print and re-parse. Index built
-#               once at start from the ontology Turtle, never from data. Only
-#               the public query route and CLI go through rewrite, not the
-#               claim/queue queries. rewrite Err -> refuse, never run unrewritten.
-calamus = { git = "https://github.com/repolex-ai/calamus", features = ["turtle"] }
+# calamus: the shared OWL 2 QL query rewrite, so Horae answers the same
+# query language as the other Subtexture daemons. Per query: parse with the
+# store's base, calamus::rewrite, then oxigraph. The index is built once at
+# start from the ontology Turtle, never from data. A query calamus cannot
+# rewrite is refused, never run unrewritten.
+calamus = { git = "https://github.com/repolex-ai/calamus", rev = "3d94fd0cb1497eb7c4122df5b9a45af24f5501ec", features = ["turtle"] }
