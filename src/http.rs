@@ -1,9 +1,11 @@
 //! horaed's routes, in the Subtexture Standard's shape `/{app}/{org}/{store}/...`
 //! (org = the soul's squad, store = its username). No hash id is shown or taken.
+//! health, whoami, stores and the interface spec are open; every route under
+//! a store passes the gate in `access.rs` first.
 //!
 //!   GET  /horae/health
 //!   GET  /horae/whoami                              who horaed takes the caller to be
-//!   GET  /horae/stores                              org, store, base, folder, as_of
+//!   GET  /horae/stores                              org, store, base, folder, as_of, graphs
 //!   POST /horae/{org}/{store}/queue                 add an item
 //!   GET  /horae/{org}/{store}/queue[?since=RFC3339] list items (changed since, oldest first)
 //!   GET  /horae/{org}/{store}/queue/{item}
@@ -31,7 +33,9 @@ pub struct App {
     pub souls: crate::soul::Souls,
     pub index: calamus::Index,
     pub keyring: tessera::Keyring,
+    pub gate: crate::access::Gate,
     pub started: DateTime<FixedOffset>,
+    pub port: u16,
 }
 
 type Shared = Arc<App>;
@@ -47,8 +51,30 @@ pub fn find_soul(app: &App, org: &str, store: &str) -> Option<Arc<Soul>> {
 
 fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Response> {
     find_soul(app, org, store).ok_or_else(|| {
+        if app.gate.mode().is_enforced() {
+            return error(StatusCode::NOT_FOUND, format!("no store {org}/{store}"));
+        }
         let known: Vec<String> = app.souls.list().iter().map(|s| s.pan_store()).collect();
         error(StatusCode::NOT_FOUND, format!("no store {org}/{store}; stores here: {}", known.join(", ")))
+    })
+}
+
+/// The store, once the gate has let this caller do `need` to it.
+fn open(app: &App, id: &(String, String), seen: &Seen, need: crate::access::Need) -> Result<Arc<Soul>, Response> {
+    let soul = soul(app, id)?;
+    permit(app, seen, &soul, need)?;
+    Ok(soul)
+}
+
+pub fn permit(app: &App, seen: &Seen, soul: &Soul, need: crate::access::Need) -> Result<(), Response> {
+    // An owner record that cannot be read names no owner: nobody passes as one.
+    let owner = app.keyring.owner().ok().flatten();
+    app.gate.permits(seen.0.as_ref(), soul, need, owner.as_ref()).map_err(|d| {
+        let mut resp = error(StatusCode::from_u16(d.http_status()).unwrap_or(StatusCode::FORBIDDEN), d.reason());
+        if let Some(h) = d.www_authenticate().and_then(|h| h.parse().ok()) {
+            resp.headers_mut().insert(header::WWW_AUTHENTICATE, h);
+        }
+        resp
     })
 }
 
@@ -102,11 +128,11 @@ impl Seen {
     }
 }
 
-/// Every request passes here once, before its handler: pand's three rules.
-/// No token: the request goes ahead, caller unknown. A token that checks
-/// out: the caller is known. A token that fails: 401, because a broken token
-/// is a fault someone needs to see. Nobody is refused for who they are yet;
-/// when that is decided, the check goes here.
+/// Every request passes here once, before its handler. No token: the
+/// request goes ahead, caller unknown. A token that checks out: the caller is
+/// known. A token that fails: 401, because a broken token is a fault someone
+/// needs to see. Whether this caller may use the store a route names is the
+/// gate's question (`access.rs`), asked by each store route.
 async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let authorization = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -157,25 +183,49 @@ async fn health(State(app): State<Shared>) -> Response {
         })
     };
     let seen = crate::status::last_clip_servers();
+    let seen_at = seen.as_ref().map(|(at, _)| at.to_rfc3339());
     let clip_servers = seen.as_ref().and_then(|(_, v)| v.as_ref());
     let (up, all): (Vec<String>, Vec<String>) = clip_servers
         .and_then(|v| v.get("servers")).and_then(|s| s.as_object())
         .map(|m| (m.iter().filter(|(_, s)| s.get("up") == Some(&serde_json::Value::Bool(true))).map(|(k, _)| k.clone()).collect(),
                   m.keys().cloned().collect()))
         .unwrap_or_default();
+    let (up_len, all_len) = (up.len(), all.len());
+    let at_now = now();
+    let oldest_waiting_secs: Option<i64> = app.souls.list().iter()
+        .filter_map(|s| s.oldest_active_waiting())
+        .min()
+        .map(|oldest| (at_now - oldest).num_seconds().max(0));
+    let started = app.started.to_rfc3339();
+    let last_image = crate::status::last_image_answer();
     Json(serde_json::json!({
+        "ok": true,
         "service": "horaed", "version": env!("CARGO_PKG_VERSION"),
-        "started": app.started.to_rfc3339(),
+        "port": app.port,
+        "started": started,
+        "startedAt": started,
+        "authMode": app.gate.mode().as_str(),
+        "wouldRefuse": app.gate.would_refuse(),
+        "oldestWaitingSecs": oldest_waiting_secs,
+        "upstreamLastAnswer": {
+            "irisRender": last_image,
+            "irisClips": {
+                "at": seen_at,
+                "ok": up_len > 0,
+                "available": up_len,
+                "known": all_len,
+            },
+        },
         "images": work(Process::Image),
         "clips": work(Process::Clip),
         "last2h": crate::status::last2h_panel(),
         "imageServers": {
             "note": "Iris does not list picture servers; this is the last answer a render got",
-            "lastAnswer": crate::status::last_image_answer(),
+            "lastAnswer": last_image,
         },
         "clipServers": {
-            "available": up.len(), "up": up, "known": all,
-            "asOf": seen.as_ref().map(|(at, _)| at.to_rfc3339()),
+            "available": up_len, "up": up, "known": all,
+            "asOf": seen_at,
             "source": match &seen {
                 None => "Iris GET /gen/ltx not asked yet",
                 Some((_, None)) => "Iris GET /gen/ltx did not answer",
@@ -187,11 +237,20 @@ async fn health(State(app): State<Shared>) -> Response {
 }
 
 #[utoipa::path(get, path = "/horae/stores", tag = "meta", description = "Every store this horaed serves.", responses((status = 200, body = Vec<crate::api::StoreInfo>)))]
-async fn stores(State(app): State<Shared>) -> Response {
-    Json(app.souls.list().iter().map(|s| serde_json::json!({
-        "org": s.org, "store": s.name, "base": s.base, "folder": s.root,
-        "as_of": { "loaded": s.loaded.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
-    })).collect::<Vec<_>>()).into_response()
+async fn stores(State(app): State<Shared>, axum::Extension(seen): axum::Extension<Seen>) -> Response {
+    let owner = app.keyring.owner().ok().flatten();
+    Json(app.souls.list().iter().map(|s| {
+        let mut store = serde_json::json!({
+            "org": s.org, "store": s.name, "base": s.base,
+            "as_of": { "loaded": s.loaded.to_rfc3339(), "items": s.counts().values().sum::<usize>() },
+            "graphs": s.graphs(),
+        });
+        // Where the store is on disk is for those who may read it.
+        if crate::access::permits_under(app.gate.mode(), seen.0.as_ref(), s, crate::access::Need::Read, owner.as_ref()).is_ok() {
+            store["folder"] = serde_json::json!(s.root);
+        }
+        store
+    }).collect::<Vec<_>>()).into_response()
 }
 
 /// A new queue item.
@@ -218,7 +277,7 @@ pub struct NewItem {
     description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields. Refused too: process dream, and an image with no prompt (horaed does not compose yet). Keys horaed writes itself (spool, delivered, comfyJob, comfyFiles, renderedOn, tokenRefused, requestedBy, requestedThrough) are dropped from a sent payload.",
     responses((status = 201, body = crate::item::QueueItem), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
 async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
-    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+    let soul = match open(&app, &id, &seen, crate::access::Need::Write) { Ok(s) => s, Err(r) => return r };
     if !new.payload.is_null() && !new.payload.is_object() {
         return error(StatusCode::BAD_REQUEST, "payload must be a JSON object");
     }
@@ -255,8 +314,8 @@ pub struct Since {
 #[utoipa::path(get, path = "/horae/{org}/{store}/queue", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), Since),
     description = "Every item in the store; with since, only those changed since then, oldest change first.",
     responses((status = 200, body = crate::api::QueueList), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
-async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<Since>) -> Response {
-    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Query(q): Query<Since>) -> Response {
+    let soul = match open(&app, &id, &seen, crate::access::Need::Read) { Ok(s) => s, Err(r) => return r };
     let since = match q.since.as_deref().map(DateTime::parse_from_rfc3339) {
         None => None,
         Some(Ok(t)) => Some(t),
@@ -273,9 +332,8 @@ async fn list(State(app): State<Shared>, Path(id): Path<(String, String)>, Query
 
 #[utoipa::path(get, path = "/horae/{org}/{store}/queue/{item}", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("item" = String, Path, description = "the queue item's id")),
     responses((status = 200, body = crate::item::QueueItem), (status = 404, body = crate::api::ErrorBody)))]
-async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
-    let id = (org, store);
-    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>, axum::Extension(seen): axum::Extension<Seen>) -> Response {
+    let soul = match open(&app, &(org, store), &seen, crate::access::Need::Read) { Ok(s) => s, Err(r) => return r };
     match soul.get(&item) {
         Some(i) => Json(i).into_response(),
         None => error(StatusCode::NOT_FOUND, format!("no queue item {item}")),
@@ -285,9 +343,8 @@ async fn one(State(app): State<Shared>, Path((org, store, item)): Path<(String, 
 #[utoipa::path(post, path = "/horae/{org}/{store}/queue/{item}/cancel", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("item" = String, Path, description = "the queue item's id")),
     description = "Cancel an item. Only a queued item can be cancelled.",
     responses((status = 200, body = crate::item::QueueItem), (status = 404, body = crate::api::ErrorBody), (status = 409, body = crate::api::ErrorBody)))]
-async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>) -> Response {
-    let id = (org, store);
-    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(String, String, String)>, axum::Extension(seen): axum::Extension<Seen>) -> Response {
+    let soul = match open(&app, &(org, store), &seen, crate::access::Need::Write) { Ok(s) => s, Err(r) => return r };
     if soul.get(&item).is_none() {
         return error(StatusCode::NOT_FOUND, format!("no queue item {item}"));
     }
@@ -309,9 +366,9 @@ async fn cancel(State(app): State<Shared>, Path((org, store, item)): Path<(Strin
 #[utoipa::path(get, path = "/horae/{org}/{store}/sparql", tag = "query", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username"), ("query" = String, Query, description = "a read-only SPARQL query over the store's queue graph; prefixes horae:, subtexture:, rdf:, xsd: are given")),
     description = "Read-only SPARQL. SELECT and ASK answer application/sparql-results+json; CONSTRUCT answers application/n-triples.",
     responses((status = 200, description = "query results", content_type = "application/sparql-results+json"), (status = 400, body = crate::api::ErrorBody)))]
-async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Query(q): Query<HashMap<String, String>>) -> Response {
     match q.get("query") {
-        Some(text) => sparql(app, id, text.clone()).await,
+        Some(text) => sparql(app, id, seen, text.clone()).await,
         None => error(StatusCode::BAD_REQUEST, "missing ?query="),
     }
 }
@@ -319,13 +376,13 @@ async fn sparql_get(State(app): State<Shared>, Path(id): Path<(String, String)>,
 #[utoipa::path(post, path = "/horae/{org}/{store}/sparql", tag = "query", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
     request_body(content = String, description = "the query as the body, or form-encoded query=", content_type = "application/sparql-query"),
     responses((status = 200, description = "query results", content_type = "application/sparql-results+json"), (status = 400, body = crate::api::ErrorBody)))]
-async fn sparql_post(State(app): State<Shared>, Path(id): Path<(String, String)>, headers: axum::http::HeaderMap, body: String) -> Response {
+async fn sparql_post(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, headers: axum::http::HeaderMap, body: String) -> Response {
     let form = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
     let text = if form {
         match serde_urlencoded_query(&body) { Some(q) => q, None => return error(StatusCode::BAD_REQUEST, "missing query=") }
     } else { body };
-    sparql(app, id, text).await
+    sparql(app, id, seen, text).await
 }
 
 fn serde_urlencoded_query(body: &str) -> Option<String> {
@@ -339,8 +396,8 @@ PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n";
 
 /// Parse with the store's base, rewrite with calamus, evaluate with the
 /// default view = the unnamed graph plus Horae's graph. Any error refuses.
-async fn sparql(app: Shared, id: (String, String), text: String) -> Response {
-    let soul = match soul(&app, &id) { Ok(s) => s, Err(r) => return r };
+async fn sparql(app: Shared, id: (String, String), seen: Seen, text: String) -> Response {
+    let soul = match open(&app, &id, &seen, crate::access::Need::Read) { Ok(s) => s, Err(r) => return r };
     let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), String> {
         let parser = spargebra::SparqlParser::new().with_base_iri(&soul.base).map_err(|e| e.to_string())?;
         let mut query = parser.parse_query(&format!("{PROLOGUE}{text}")).map_err(|e| format!("SPARQL error: {e}"))?;

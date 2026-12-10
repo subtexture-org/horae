@@ -175,8 +175,16 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
     responses((status = 200, body = crate::api::EnqueueAnswer), (status = 400, body = crate::api::EnqueueRefusal), (status = 404, body = crate::api::EnqueueRefusal), (status = 422, body = crate::api::EnqueueRefusal)))]
 pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, body: axum::body::Bytes) -> Response {
     let Some(soul) = find_soul(&app, &org, &store) else {
-        return refuse(StatusCode::NOT_FOUND, "enqueue_soul", format!("no store {org}/{store} here (accepting it would file work nobody drains)"));
+        let msg = if app.gate.mode().is_enforced() {
+            format!("no store {org}/{store}")
+        } else {
+            format!("no store {org}/{store} here (accepting it would file work nobody drains)")
+        };
+        return refuse(StatusCode::NOT_FOUND, "enqueue_soul", msg);
     };
+    if let Err(refused) = crate::http::permit(&app, &seen, &soul, crate::access::Need::Write) {
+        return refused;
+    }
     let b: Body = match serde_json::from_slice(&body) {
         Ok(b) => b,
         Err(e) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "enqueue_invalid", e),

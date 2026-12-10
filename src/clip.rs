@@ -18,6 +18,7 @@
 
 use crate::config::Config;
 use crate::item::{now, Process, QueueItem, Status, Step};
+use crate::service_token::ServiceToken;
 use crate::soul::Soul;
 use crate::worker::{as_caller, check, classify, deliver_bytes, fail, find_linked, Failure, BACKOFF, IDLE};
 use std::sync::Arc;
@@ -83,10 +84,10 @@ pub(crate) fn still_id(address: &str) -> &str {
 }
 
 /// A still from pand, by its id or address.
-pub(crate) fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>) -> Result<Vec<u8>, Failure> {
+pub(crate) fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>, service: &ServiceToken) -> Result<Vec<u8>, Failure> {
     let id = still_id(address);
     let url = format!("{}/pan/media/{}", cfg.pan_url.trim_end_matches('/'), urlencode(id));
-    let resp = as_caller(token, "still", || http.get(&url).timeout(FETCH_TIMEOUT))?;
+    let resp = as_caller(token, service, "still", || http.get(&url).timeout(FETCH_TIMEOUT))?;
     let bytes = check(resp, "still")?.bytes().map_err(|e| Failure::Bounce(format!("still unreadable: {e}")))?;
     Ok(bytes.to_vec())
 }
@@ -100,12 +101,18 @@ fn urlencode(s: &str) -> String {
 
 /// Upload one still to the clip's server; the name ComfyUI stored it under,
 /// and the server (named by Arke on the first upload).
-fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, name: &str, png: Vec<u8>) -> Result<(String, String), Failure> {
+fn upload(cfg: &Config, http: &reqwest::blocking::Client, server: Option<&str>, name: &str, png: Vec<u8>, service: &ServiceToken) -> Result<(String, String), Failure> {
     let url = match server { None => gen(cfg, "pick/upload/image"), Some(s) => gen(cfg, &format!("on/{s}/upload/image")) };
-    let part = reqwest::blocking::multipart::Part::bytes(png).file_name(name.to_string()).mime_str("image/png")
+    let _ = reqwest::blocking::multipart::Part::bytes(Vec::new()).mime_str("image/png")
         .map_err(|e| Failure::Refused(e.to_string()))?;
-    let form = reqwest::blocking::multipart::Form::new().part("image", part).text("overwrite", "true");
-    let resp = http.post(url).multipart(form).timeout(FETCH_TIMEOUT).send().map_err(classify)?;
+    let resp = service.send_blocking(|| {
+        let part = reqwest::blocking::multipart::Part::bytes(png.clone())
+            .file_name(name.to_string())
+            .mime_str("image/png")
+            .expect("image/png");
+        let form = reqwest::blocking::multipart::Form::new().part("image", part).text("overwrite", "true");
+        http.post(&url).multipart(form).timeout(FETCH_TIMEOUT)
+    }).map_err(classify)?;
     let resp = check(resp, "clip upload")?;
     let picked = resp.headers().get("x-arke-server").and_then(|v| v.to_str().ok()).map(String::from);
     let server = picked.or(server.map(String::from)).ok_or_else(|| Failure::Bounce("Arke named no server".into()))?;
@@ -138,7 +145,7 @@ fn graph(item: &QueueItem, start: &str, ratio: &str) -> Result<serde_json::Value
 /// Once ComfyUI takes the job, its server and prompt id are written to the
 /// item (`payload.comfyJob`), so a horaed restart picks the job up where it
 /// is instead of sending it again: a clip is never rendered twice.
-fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(Vec<u8>, String), Failure> {
+fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, service: &ServiceToken) -> Result<(Vec<u8>, String), Failure> {
     let p = &item.payload;
     let job = |k: &str| p.pointer(&format!("/comfyJob/{k}")).and_then(|v| v.as_str());
     let (server, pid): (String, String) = match (job("server"), job("promptId")) {
@@ -146,9 +153,9 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
             eprintln!("horaed: {} clip already on {s} as {id}, waiting for it", item.id);
             (s.to_string(), id.to_string())
         }
-        _ => submit(cfg, http, soul, item)?,
+        _ => submit(cfg, http, soul, item, service)?,
     };
-    let got = wait(cfg, http, soul, &item.id, &server, &pid);
+    let got = wait(cfg, http, soul, &item.id, &server, &pid, service);
     if got.is_err() {
         // Whatever happened, that job is finished with; a retry starts afresh.
         let _ = soul.update(&item.id, |i| { if let Some(o) = i.payload.as_object_mut() { o.remove("comfyJob"); } Ok(()) });
@@ -174,7 +181,7 @@ fn note_file(soul: &Soul, id: &str, server: &str, filename: &str, subfolder: &st
 /// effort: a 404 means already gone; a server without the delete route yet,
 /// or any other trouble, is logged and the file stays listed, never failing
 /// the delivery. What is deleted is marked `"deleted": true`.
-fn clean(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str) {
+fn clean(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str, service: &ServiceToken) {
     let Some(item) = soul.get(item_id) else { return };
     let files = item.payload.get("comfyFiles").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut done = Vec::new();
@@ -182,7 +189,8 @@ fn clean(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &
         if f.get("deleted").and_then(|v| v.as_bool()) == Some(true) { continue; }
         let server = f["server"].as_str().unwrap_or_default();
         let body = serde_json::json!({"filename": f["filename"], "subfolder": f["subfolder"], "type": f["type"]});
-        match http.post(gen(cfg, &format!("on/{server}/delete_file"))).json(&body).timeout(FETCH_TIMEOUT).send() {
+        let url = gen(cfg, &format!("on/{server}/delete_file"));
+        match service.send_blocking(|| http.post(&url).json(&body).timeout(FETCH_TIMEOUT)) {
             Ok(r) if r.status().is_success() => done.push(f.clone()),
             Ok(r) => {
                 // The route's own 404 (no such file: already gone) answers
@@ -206,16 +214,17 @@ fn clean(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &
 }
 
 /// Upload the start still and queue the graph; the server and prompt id.
-fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem) -> Result<(String, String), Failure> {
+fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, service: &ServiceToken) -> Result<(String, String), Failure> {
     let p = &item.payload;
-    let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref())?;
+    let start_png = fetch_still(cfg, http, text(p, "startImage").unwrap_or_default(), soul.token(&item.id).as_deref(), service)?;
     let (w, h) = dimensions(&start_png)?;
     let ratio = nearest(w, h).1;
-    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png)?;
+    let (start, server) = upload(cfg, http, None, &format!("horae_{}_start.png", item.id), start_png, service)?;
     note_file(soul, &item.id, &server, &start, "", "input");
     let g = graph(item, &start, ratio)?;
-    let resp = http.post(gen(cfg, &format!("on/{server}/prompt"))).json(&serde_json::json!({"prompt": g}))
-        .timeout(FETCH_TIMEOUT).send().map_err(classify)?;
+    let url = gen(cfg, &format!("on/{server}/prompt"));
+    let body = serde_json::json!({"prompt": g});
+    let resp = service.send_blocking(|| http.post(&url).json(&body).timeout(FETCH_TIMEOUT)).map_err(classify)?;
     let queued: serde_json::Value = check(resp, "clip queue")?.json().map_err(|e| Failure::Bounce(format!("queue reply unreadable: {e}")))?;
     let pid = queued.get("prompt_id").and_then(|v| v.as_str())
         .ok_or_else(|| Failure::Refused(format!("ComfyUI did not queue the clip: {}", queued.to_string().chars().take(600).collect::<String>())))?
@@ -231,19 +240,21 @@ fn submit(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &Qu
 /// Where a job stands in ComfyUI's queue.
 enum Place { Running, Waiting, Gone }
 
-fn place(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str) -> Option<Place> {
-    let q: serde_json::Value = http.get(gen(cfg, &format!("on/{server}/queue"))).timeout(FETCH_TIMEOUT).send().ok()?.json().ok()?;
+fn place(cfg: &Config, http: &reqwest::blocking::Client, server: &str, pid: &str, service: &ServiceToken) -> Option<Place> {
+    let url = gen(cfg, &format!("on/{server}/queue"));
+    let q: serde_json::Value = service.send_blocking(|| http.get(&url).timeout(FETCH_TIMEOUT)).ok()?.json().ok()?;
     let has = |k: &str| q.get(k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.get(1).and_then(|v| v.as_str()) == Some(pid)));
     Some(if has("queue_running") { Place::Running } else if has("queue_pending") { Place::Waiting } else { Place::Gone })
 }
 
 /// Wait for one job and fetch its MP4. The time limit counts only while the
 /// job is rendering, not while it waits its turn behind another clip.
-fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str, server: &str, pid: &str) -> Result<Vec<u8>, Failure> {
+fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &str, server: &str, pid: &str, service: &ServiceToken) -> Result<Vec<u8>, Failure> {
     let limit = Duration::from_secs(cfg.clip_timeout_secs);
     let mut began = Instant::now();
     let mut gone = 0;
     let mut missed = 0;
+    let history_url = gen(cfg, &format!("on/{server}/history/{pid}"));
     loop {
         std::thread::sleep(POLL);
         // One missed poll is not a failure. A minute of them is: nothing can
@@ -251,7 +262,7 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
         if missed >= MISSED_POLLS {
             return Err(Failure::Bounce(format!("no answer about job {pid} on {server} for {} polls", missed)));
         }
-        let resp = match http.get(gen(cfg, &format!("on/{server}/history/{pid}"))).timeout(FETCH_TIMEOUT).send() {
+        let resp = match service.send_blocking(|| http.get(&history_url).timeout(FETCH_TIMEOUT)) {
             Ok(r) => r,
             Err(_) => { missed += 1; continue }
         };
@@ -263,7 +274,7 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
         missed = 0;
         let Some(job) = h.get(pid) else {
             // {} until it finishes, and for ever for a job the server lost.
-            match place(cfg, http, server, pid) {
+            match place(cfg, http, server, pid, service) {
                 Some(Place::Waiting) => { began = Instant::now(); gone = 0; }
                 Some(Place::Running) => gone = 0,
                 Some(Place::Gone) => {
@@ -273,10 +284,12 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
                 None => {}
             }
             if began.elapsed() > limit {
-                let _ = http.post(gen(cfg, &format!("on/{server}/interrupt"))).json(&serde_json::json!({"prompt_id": pid}))
-                    .timeout(FETCH_TIMEOUT).send();
-                let _ = http.post(gen(cfg, &format!("on/{server}/queue"))).json(&serde_json::json!({"delete": [pid]}))
-                    .timeout(FETCH_TIMEOUT).send();
+                let int_url = gen(cfg, &format!("on/{server}/interrupt"));
+                let int_body = serde_json::json!({"prompt_id": pid});
+                let _ = service.send_blocking(|| http.post(&int_url).json(&int_body).timeout(FETCH_TIMEOUT));
+                let q_url = gen(cfg, &format!("on/{server}/queue"));
+                let q_body = serde_json::json!({"delete": [pid]});
+                let _ = service.send_blocking(|| http.post(&q_url).json(&q_body).timeout(FETCH_TIMEOUT));
                 return Err(Failure::Refused(format!("timed out after {} seconds rendering on {server}", limit.as_secs())));
             }
             continue;
@@ -295,7 +308,8 @@ fn wait(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item_id: &s
         let (name, sub) = (file["filename"].as_str().unwrap_or_default(), file["subfolder"].as_str().unwrap_or_default());
         note_file(soul, item_id, server, name, sub, "output");
         let q = [("filename", name), ("subfolder", sub), ("type", "output")];
-        let resp = http.get(gen(cfg, &format!("on/{server}/view"))).query(&q).timeout(Duration::from_secs(300)).send().map_err(classify)?;
+        let view_url = gen(cfg, &format!("on/{server}/view"));
+        let resp = service.send_blocking(|| http.get(&view_url).query(&q).timeout(Duration::from_secs(300))).map_err(classify)?;
         let bytes = check(resp, "clip fetch")?.bytes().map_err(|e| Failure::Bounce(format!("clip fetch: {e}")))?;
         if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
             return Err(Failure::Refused(format!("{server} returned a file that is not an MP4")));
@@ -334,10 +348,10 @@ fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::Fixed
 }
 
 /// Set the clip's prompt, verbatim, as pan:renderPrompt on its Pan record.
-fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
+fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<(), Failure> {
     let Some(prompt) = text(p, "prompt") else { return Ok(()) };
     let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(id)));
-    let resp = as_caller(token, "renderPrompt", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"renderPrompt": prompt})))?;
+    let resp = as_caller(token, service, "renderPrompt", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"renderPrompt": prompt})))?;
     check(resp, "renderPrompt")?;
     Ok(())
 }
@@ -345,23 +359,23 @@ fn set_prompt(cfg: &Config, http: &reqwest::blocking::Client, id: &str, p: &serd
 /// Link the start still to the clip made from it: relatedToId
 /// <pan/Video/{id}> on the still's Pan record, added beside its other links
 /// (the clip names its still, and the still names its clip). Setting it again is harmless, so a retried delivery is safe.
-fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &serde_json::Value, token: Option<&str>) -> Result<(), Failure> {
+fn link_still(cfg: &Config, http: &reqwest::blocking::Client, video: &str, p: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<(), Failure> {
     let Some(still) = text(p, "startImage") else { return Ok(()) };
     let url = format!("{}/pan/media/{}/set", cfg.pan_url.trim_end_matches('/'), urlencode(still_id(still)));
     let link = format!("<pan/Video/{}>", still_id(video));
-    let resp = as_caller(token, "still link", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"relatedToId": link})))?;
+    let resp = as_caller(token, service, "still link", || http.post(&url).timeout(FETCH_TIMEOUT).json(&serde_json::json!({"relatedToId": link})))?;
     check(resp, "still link")?;
     Ok(())
 }
 
 /// Render one clip, if one is waiting. Never delivers: a slow or stuck pand
 /// must not stop the clip servers.
-fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
+fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, service: &ServiceToken) -> (bool, bool) {
     for soul in &crate::soul::by_next(souls, Process::Clip, Step::Render) {
         match soul.claim(Process::Clip, Step::Render, name) {
             Ok(Some(item)) => {
                 let began = Instant::now();
-                let bounced = match render(cfg, http, soul, &item) {
+                let bounced = match render(cfg, http, soul, &item, service) {
                     Ok((mp4, server)) => {
                         crate::status::rendered(Process::Clip, began.elapsed().as_millis() as u64);
                         let path = soul.spool.join(format!("{}.mp4", item.id));
@@ -394,7 +408,7 @@ fn render_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul
 }
 
 /// Deliver one finished clip, if one is waiting. Runs on its own thread.
-fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str) -> (bool, bool) {
+fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, service: &ServiceToken) -> (bool, bool) {
     for soul in &crate::soul::by_next(souls, Process::Clip, Step::Deliver) {
         match soul.claim(Process::Clip, Step::Deliver, name) {
             Ok(Some(item)) => {
@@ -403,12 +417,12 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                     .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).unwrap_or(item.updated_date);
                 let target = format!("{}horae/QueueItem/{}", soul.base, item.id);
                 let token = soul.token(&item.id);
-                let result = match find_linked(cfg, http, soul, &[target], token.as_deref()) {
+                let result = match find_linked(cfg, http, soul, &[target], token.as_deref(), service) {
                     Err(f) => Err(f),
                     Ok(Some(found)) => { eprintln!("horaed: {} clip already in pand as {found}, sending nothing", item.id); Ok((found, None)) }
                     Ok(None) => match std::fs::read(&path) {
                         Err(e) => Err(Failure::Refused(format!("spool file {path}: {e}"))),
-                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", token.as_deref()),
+                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", token.as_deref(), service),
                     },
                 };
                 // pand reads no request record from an MP4 and refuses
@@ -417,8 +431,8 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                 // A failure bounces; the next pass finds the clip already in
                 // pand and sets both again.
                 let result = result.and_then(|(id, refused)| {
-                    set_prompt(cfg, http, &id, &item.payload, token.as_deref())?;
-                    link_still(cfg, http, &id, &item.payload, token.as_deref())?;
+                    set_prompt(cfg, http, &id, &item.payload, token.as_deref(), service)?;
+                    link_still(cfg, http, &id, &item.payload, token.as_deref(), service)?;
                     Ok((id, refused))
                 });
                 match result {
@@ -435,7 +449,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                             crate::status::completed(Process::Clip);
                             let _ = std::fs::remove_file(&path);
                             eprintln!("horaed: {} clip completed: {id}", item.id);
-                            clean(cfg, http, soul, &item.id);
+                            clean(cfg, http, soul, &item.id, service);
                         }
                     }
                 }
@@ -452,7 +466,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
 /// answers, one rendering and one waiting behind it, so a server goes
 /// straight from one clip to the next. Asked of Iris at most every 30 s;
 /// the answer is kept for /horae/health.
-fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
+fn slots(cfg: &Config, http: &reqwest::blocking::Client, service: &ServiceToken) -> usize {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
     // The lock is held only to read and write the kept answer, never across
@@ -467,7 +481,9 @@ fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
             None => *seen = Some((Instant::now(), 2)),
         }
     }
-    let answer = http.get(format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'))).timeout(FETCH_TIMEOUT).send().ok()
+    let url = format!("{}/gen/ltx", cfg.render_url.trim_end_matches('/'));
+    let answer = service.send_blocking(|| http.get(&url).timeout(FETCH_TIMEOUT)).ok()
+        .filter(|r| r.status().is_success())
         .and_then(|r| r.json::<serde_json::Value>().ok());
     let up = answer.as_ref()
         .and_then(|v| v.get("servers").and_then(|s| s.as_object()).map(|s| s.values().filter(|x| x["up"] == true).count()))
@@ -481,24 +497,28 @@ fn slots(cfg: &Config, http: &reqwest::blocking::Client) -> usize {
 /// Clip threads: one that only delivers, and up to `clip_workers` that only
 /// render, as many of them working as `slots` allows.
 pub fn spawn(cfg: Config, souls: crate::soul::Souls) {
+    spawn_with_token(cfg, souls, ServiceToken::horaed());
+}
+
+pub fn spawn_with_token(cfg: Config, souls: crate::soul::Souls, service: ServiceToken) {
     if cfg.deliver {
-        let (cfg, souls) = (cfg.clone(), souls.clone());
+        let (cfg, souls, service) = (cfg.clone(), souls.clone(), service.clone());
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let (worked, bounced) = deliver_pass(&cfg, &http, &souls.list(), "clip/deliver");
+                let (worked, bounced) = deliver_pass(&cfg, &http, &souls.list(), "clip/deliver", &service);
                 if bounced { std::thread::sleep(BACKOFF); } else if !worked { std::thread::sleep(IDLE); }
             }
         });
     }
     for n in 0..cfg.clip_workers.max(1) {
-        let (cfg, souls) = (cfg.clone(), souls.clone());
+        let (cfg, souls, service) = (cfg.clone(), souls.clone(), service.clone());
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             let name = format!("clip/{}", n + 1);
             loop {
-                if n >= slots(&cfg, &http) { std::thread::sleep(IDLE); continue; }
-                let (worked, bounced) = render_pass(&cfg, &http, &souls.list(), &name);
+                if n >= slots(&cfg, &http, &service) { std::thread::sleep(IDLE); continue; }
+                let (worked, bounced) = render_pass(&cfg, &http, &souls.list(), &name, &service);
                 if bounced { std::thread::sleep(BACKOFF.max(Duration::from_secs(15))); } else if !worked { std::thread::sleep(IDLE); }
             }
         });

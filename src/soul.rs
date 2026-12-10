@@ -42,10 +42,143 @@ pub struct Soul {
     warned: Mutex<HashSet<String>>,
 }
 
+fn strip_yaml_comment(line: &str) -> &str {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for (i, ch) in line.char_indices() {
+        if escaped { escaped = false; continue; }
+        match ch {
+            '\\' if double => escaped = true,
+            '"' if !single => double = !double,
+            '\'' if !double => single = !single,
+            '#' if !single && !double => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn clean_yaml_scalar(raw: &str) -> Option<String> {
+    let v = strip_yaml_comment(raw).trim().trim_matches('"').trim_matches('\'').trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+fn push_reader(base: &str, raw: &str, out: &mut Vec<String>) {
+    let Some(s) = clean_yaml_scalar(raw) else { return };
+    if s == "[]" { return; }
+    let iri = crate::item::resolve(base, &s);
+    if !iri.is_empty() && !out.contains(&iri) {
+        out.push(iri);
+    }
+}
+
+fn collect_inline_or_scalar(base: &str, rhs: &str, out: &mut Vec<String>) {
+    let trimmed = strip_yaml_comment(rhs).trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        for part in inner.split(',') {
+            push_reader(base, part, out);
+        }
+    } else {
+        push_reader(base, trimmed, out);
+    }
+}
+
+/// The visibility and reader list `<root>/.lex/repo.yml` declares for this
+/// soul's queue (`visibility:` and `readable_by:` / `readableBy:`, at the top
+/// of the file or under `access:`). Defaults strictly to `Private`; an
+/// unrecognised visibility word never opens the queue up.
+pub(crate) fn repo_access(root: &Path, base: &str) -> (tessera::Visibility, Vec<String>) {
+    let path = root.join(".lex/repo.yml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (tessera::Visibility::Private, Vec::new());
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut top_vis: Option<String> = None;
+    let mut acc_vis: Option<String> = None;
+    let mut readable_by: Vec<String> = Vec::new();
+    let mut in_access: Option<usize> = None;
+    let mut list_indent: Option<usize> = None;
+
+    for raw in lines {
+        let cleaned = strip_yaml_comment(raw);
+        if cleaned.trim().is_empty() {
+            continue;
+        }
+        let indent = cleaned.len() - cleaned.trim_start().len();
+        let line = cleaned.trim();
+
+        if let Some(li) = list_indent {
+            if indent > li {
+                if let Some(item) = line.strip_prefix('-') {
+                    push_reader(base, item, &mut readable_by);
+                    continue;
+                }
+            }
+            if indent == li && line.starts_with('-') {
+                if let Some(item) = line.strip_prefix('-') {
+                    push_reader(base, item, &mut readable_by);
+                    continue;
+                }
+            }
+            list_indent = None;
+        }
+        if let Some(ai) = in_access {
+            if indent <= ai {
+                in_access = None;
+            }
+        }
+
+        let Some((k, rhs)) = line.split_once(':') else { continue };
+        let key = k.trim();
+        let rhs = rhs.trim();
+
+        if indent == 0 && key == "access" {
+            if rhs.is_empty() {
+                in_access = Some(0);
+            } else if acc_vis.is_none() {
+                acc_vis = clean_yaml_scalar(rhs);
+            }
+            continue;
+        }
+
+        let at_top = indent == 0;
+        let in_acc = in_access.is_some_and(|ai| indent > ai);
+        if !at_top && !in_acc {
+            continue;
+        }
+
+        match key {
+            "visibility" => {
+                if at_top {
+                    top_vis = clean_yaml_scalar(rhs);
+                } else if acc_vis.is_none() {
+                    acc_vis = clean_yaml_scalar(rhs);
+                }
+            }
+            "readable_by" | "readableBy" => {
+                if rhs.is_empty() {
+                    list_indent = Some(indent);
+                } else {
+                    collect_inline_or_scalar(base, rhs, &mut readable_by);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let visibility = match top_vis.or(acc_vis) {
+        None => tessera::Visibility::Private,
+        Some(v) => tessera::Visibility::parse(Some(&v)).unwrap_or_else(|e| {
+            eprintln!("horaed: {}: {e}; treating queue as private", path.display());
+            tessera::Visibility::Private
+        }),
+    };
+    (visibility, readable_by)
+}
+
 fn repo_value(root: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(root.join(".lex/repo.yml")).ok()?;
     text.lines().find_map(|line| {
-        let rest = line.strip_prefix(key)?.strip_prefix(':')?;
+        let rest = strip_yaml_comment(line).strip_prefix(key)?.strip_prefix(':')?;
         let v = rest.trim().trim_matches('"').trim_matches('\'');
         (!v.is_empty()).then(|| v.to_string())
     })
@@ -184,12 +317,19 @@ impl Soul {
     /// The one statement-set the unnamed graph holds: what this store's graph is.
     fn describe_graph(&self) -> Result<()> {
         let GraphName::NamedNode(g) = &self.graph else { unreachable!() };
+        let (visibility, readable_by) = repo_access(&self.root, &self.base);
         let t = |l: &str| NamedNode::new_unchecked(format!("{HORAE}{l}"));
         let mut tx = self.store.start_transaction()?;
         tx.insert(&Quad::new(g.clone(), oxigraph::model::vocab::rdf::TYPE.into_owned(), t("NamedGraph"), GraphName::DefaultGraph));
-        tx.insert(&Quad::new(g.clone(), t("visibility"), Literal::new_simple_literal("private"), GraphName::DefaultGraph));
+        tx.insert(&Quad::new(g.clone(), t("visibility"), Literal::new_simple_literal(visibility.as_str()), GraphName::DefaultGraph));
         let owner = NamedNode::new_unchecked(format!("{}soul/Soul/{}", self.base, self.name));
         tx.insert(&Quad::new(g.clone(), t("owner"), owner, GraphName::DefaultGraph));
+        for reader in &readable_by {
+            match NamedNode::new(reader.as_str()) {
+                Ok(node) => { tx.insert(&Quad::new(g.clone(), t("readableBy"), node, GraphName::DefaultGraph)); }
+                Err(e) => eprintln!("horaed: {}: readable_by {reader:?} is not an IRI ({e}); left out", self.root.display()),
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -279,6 +419,17 @@ impl Soul {
             }
         }
         (waiting, last)
+    }
+
+    /// For /horae/health: when the oldest item actively waiting on Horae
+    /// (`render` or `deliver`, queued or running — never a parked `compose`
+    /// item) entered the queue.
+    pub fn oldest_active_waiting(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        self.lock().values()
+            .filter(|i| matches!(i.status, Status::Queued | Status::Running)
+                && matches!(i.step, Some(Step::Render | Step::Deliver)))
+            .map(|i| i.created_date)
+            .min()
     }
 
     /// Change an item under the lock. `f` returns Err to refuse the change.

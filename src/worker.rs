@@ -14,6 +14,7 @@
 use crate::config::Config;
 use crate::copia;
 use crate::item::{now, Process, QueueItem, Status, Step};
+use crate::service_token::ServiceToken;
 use crate::soul::{Soul, Souls};
 use base64::Engine;
 use std::sync::Arc;
@@ -46,7 +47,7 @@ pub(crate) fn check(resp: reqwest::blocking::Response, what: &str) -> Result<req
     if status.is_server_error() || status.as_u16() == 429 { Err(Failure::Bounce(msg)) } else { Err(Failure::Refused(msg)) }
 }
 
-fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>) -> Result<Vec<Vec<u8>>, Failure> {
+fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let mut body = payload.get("settings").cloned().filter(|s| s.is_object()).unwrap_or_else(|| serde_json::json!({}));
@@ -65,7 +66,7 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
     // as reference_b64 and sends forge an img2img. Without a sent denoising strength,
     // forge's own default denoising holds.
     if let Some(start) = payload.get("startImage").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-        let png = crate::clip::fetch_still(cfg, http, start, token)?;
+        let png = crate::clip::fetch_still(cfg, http, start, token, service)?;
         body["reference_b64"] = base64::engine::general_purpose::STANDARD.encode(png).into();
         if let Some(s) = payload.get("denoisingStrength").and_then(|v| v.as_f64()) {
             body["denoising_strength"] = s.into();
@@ -77,8 +78,8 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
         body["batch_size"] = count.into();
         body["n_iter"] = 1.into();
     }
-    let resp = http.post(format!("{}/render", cfg.render_url.trim_end_matches('/')))
-        .timeout(RENDER_TIMEOUT).json(&body).send().map_err(classify)?;
+    let url = format!("{}/render", cfg.render_url.trim_end_matches('/'));
+    let resp = service.send_blocking(|| http.post(&url).timeout(RENDER_TIMEOUT).json(&body)).map_err(classify)?;
     let json: serde_json::Value = check(resp, "render")?.json().map_err(|e| Failure::Bounce(format!("render reply unreadable: {e}")))?;
     let b64s: Vec<String> = match json.get("images").and_then(|i| i.as_array()) {
         Some(list) => list.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
@@ -135,30 +136,70 @@ fn bracket(iri: &str) -> String {
 /// global one (`https://repolex.ai/copia/Moment/{id}`) and the store-scoped
 /// one (`{base}copia/Moment/{id}`). Asking for only one could miss a picture
 /// already stored, and it would be sent twice.
-fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str, token: Option<&str>) -> Result<Option<String>, Failure> {
-    find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)], token)
+fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str, token: Option<&str>, service: &ServiceToken) -> Result<Option<String>, Failure> {
+    find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)], token, service)
 }
 
-/// One request to pand as the caller: with their token when there is one.
-/// A refused token (an expired grant) is logged and the request is sent once
-/// more without it, as delivery does; who may do what is pand's to decide.
-pub(crate) fn as_caller(token: Option<&str>, what: &str, build: impl Fn() -> reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response, Failure> {
+/// Send one request to pand: first with the caller's token when one is held,
+/// then (when none is held, or pand refuses an expired caller token with 401)
+/// with horaed's own service token, refreshing once on 401 before falling back
+/// to no token. When an explicit caller token was refused, the refusal reason
+/// is returned beside the answer so the item can record it.
+pub(crate) fn send_to_pan(
+    token: Option<&str>,
+    service: &ServiceToken,
+    what: &str,
+    build: impl Fn() -> reqwest::blocking::RequestBuilder,
+) -> Result<(reqwest::blocking::Response, Option<String>), Failure> {
     let send = |t: Option<&str>| {
         let req = build();
         match t { Some(t) => req.bearer_auth(t), None => req }.send().map_err(classify)
     };
-    let resp = send(token)?;
-    if token.is_some() && resp.status().as_u16() == 401 {
+    let mut refused = None;
+    if let Some(ct) = token {
+        let resp = send(Some(ct))?;
+        if resp.status().as_u16() != 401 {
+            return Ok((resp, None));
+        }
         let why: String = resp.text().unwrap_or_default().chars().take(300).collect();
-        eprintln!("horaed: pand refused the caller's token for {what} ({why}); asking without it");
-        return send(None);
+        eprintln!("horaed: pand refused the caller's token for {what} ({why}); falling back to service token");
+        refused = Some(why);
     }
-    Ok(resp)
+    match service.get() {
+        Some(st) => {
+            let resp = send(Some(st.as_str()))?;
+            if resp.status().as_u16() != 401 {
+                return Ok((resp, refused));
+            }
+            if let Some(fresh) = service.refresh_on_401(Some(st.as_str())) {
+                let resp = send(Some(fresh.as_str()))?;
+                if resp.status().as_u16() != 401 {
+                    return Ok((resp, refused));
+                }
+            }
+            Ok((send(None)?, refused))
+        }
+        None => {
+            let resp = send(None)?;
+            if resp.status().as_u16() == 401 {
+                if let Some(fresh) = service.refresh_on_401(None) {
+                    return Ok((send(Some(fresh.as_str()))?, refused));
+                }
+            }
+            Ok((resp, refused))
+        }
+    }
+}
+
+/// One request to pand as the caller, falling back to horaed's service token
+/// (and then to no token) when no caller token is held or it has expired.
+pub(crate) fn as_caller(token: Option<&str>, service: &ServiceToken, what: &str, build: impl Fn() -> reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response, Failure> {
+    send_to_pan(token, service, what, build).map(|(resp, _)| resp)
 }
 
 /// The pand id of media already linked (by any spelling of relatedToId) to
 /// one of `targets`, if any. A lookup pand could not answer is a bounce.
-pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>) -> Result<Option<String>, Failure> {
+pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>, service: &ServiceToken) -> Result<Option<String>, Failure> {
     let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(
         "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
@@ -166,7 +207,7 @@ pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: 
          GRAPH ?g {{ ?media ?link ?target }} }} LIMIT 2",
         p = copia::PAN_NS, v = values.join(" "));
     let url = format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
-    let resp = as_caller(token, "lookup", || http.get(&url)
+    let resp = as_caller(token, service, "lookup", || http.get(&url)
         .query(&[("query", &query)]).header("Accept", "application/sparql-results+json").timeout(DELIVER_TIMEOUT))?;
     // pand busy or down is a bounce; pand refusing the question (4xx) is the
     // item's fault and uses an attempt, so it cannot be asked for ever.
@@ -180,30 +221,20 @@ pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: 
     Ok(found.into_iter().next())
 }
 
-fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
-    deliver_bytes(cfg, http, soul, png, "image/png", token)
+fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
+    deliver_bytes(cfg, http, soul, png, "image/png", token, service)
 }
 
 /// Hand pand one finished file; its receipt id, in short form, and whether
-/// the caller's token was refused (expired) so it went without one.
-/// With the caller's token, pand records the caller as the writer; a token
-/// pand refuses (401) is dropped and the file sent again without it, so a
-/// picture never waits on a token that cannot come back.
-pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
+/// the caller's token was refused (expired).
+/// With the caller's token, pand records the caller as the writer; an expired
+/// caller token (401) is recorded and retried with horaed's service token
+/// before falling back to no token.
+pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
     let url = format!("{}/pan/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
-    let send = |token: Option<&str>| {
-        let mut req = http.post(&url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes.clone());
-        if let Some(t) = token { req = req.bearer_auth(t); }
-        req.send().map_err(classify)
-    };
-    let mut resp = send(token)?;
-    let mut refused = None;
-    if token.is_some() && resp.status().as_u16() == 401 {
-        let why: String = resp.text().unwrap_or_default().chars().take(300).collect();
-        eprintln!("horaed: pand refused the caller's token ({why}); sending without it");
-        refused = Some(why);
-        resp = send(None)?;
-    }
+    let (resp, refused) = send_to_pan(token, service, "deliver", || {
+        http.post(&url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes.clone())
+    })?;
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
     let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
     if json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
@@ -215,8 +246,8 @@ pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul
 }
 
 /// Deliver one picture: adopt what pand already holds, else stamp and send.
-fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled, token: Option<&str>) -> Result<(String, Option<String>), Failure> {
-    if let Some(found) = find_in_pan(cfg, http, soul, &s.moment, token)? {
+fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item: &QueueItem, s: &Spooled, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
+    if let Some(found) = find_in_pan(cfg, http, soul, &s.moment, token, service)? {
         eprintln!("horaed: {} Moment {} already in pand as {found}, sending nothing", item.id, s.moment);
         return Ok((found, None));
     }
@@ -225,7 +256,7 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
     let kind = match picture_kind(&bytes) {
         Some("image/png") => {
             let stamped = copia::stamp(&bytes, &block).map_err(Failure::Refused)?;
-            return deliver(cfg, http, soul, stamped, token);
+            return deliver(cfg, http, soul, stamped, token, service);
         }
         Some(kind) => kind,
         None => return Err(Failure::Refused(format!("{} is not a PNG, JPEG or WebP picture", s.path))),
@@ -238,7 +269,7 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
     let (id, refused) = match item.payload.pointer(&key).and_then(|v| v.as_str()) {
         Some(id) => (id.to_string(), None),
         None => {
-            let got = deliver_bytes(cfg, http, soul, bytes, kind, token)?;
+            let got = deliver_bytes(cfg, http, soul, bytes, kind, token, service)?;
             let (m, id) = (s.moment.clone(), got.0.clone());
             soul.update(&item.id, |i| { i.payload["delivered"][m] = id.into(); Ok(()) })
                 .map_err(|e| Failure::Bounce(format!("delivered as {} but not recorded: {e}", got.0)))?;
@@ -246,10 +277,10 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
         }
     };
     let url = format!("{}/pan/media/{}/xmp", cfg.pan_url.trim_end_matches('/'), id.rsplit('/').next().unwrap_or(&id));
-    let resp = as_caller(token, "copia block", || http.post(&url).timeout(DELIVER_TIMEOUT)
+    let (resp, xmp_refused) = send_to_pan(token, service, "copia block", || http.post(&url).timeout(DELIVER_TIMEOUT)
         .header("Content-Type", "application/rdf+xml").body(block.clone()))?;
     check(resp, "copia block")?;
-    Ok((id, refused))
+    Ok((id, refused.or(xmp_refused)))
 }
 
 /// What kind of picture these bytes are, by their first bytes.
@@ -286,7 +317,7 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
 /// One pass over every soul: at most one render, or (`delivering`) at most
 /// one delivery. Rendering and delivering run on separate threads, so a slow
 /// or stuck pand never stops the renders.
-fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool) -> (bool, bool) {
+pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool, service: &ServiceToken) -> (bool, bool) {
     let step = if delivering { Step::Deliver } else { Step::Render };
     for soul in &crate::soul::by_next(souls, Process::Image, step) {
         if !delivering {
@@ -294,7 +325,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
         match soul.claim(Process::Image, Step::Render, name) {
             Ok(Some(item)) => {
                 let began = std::time::Instant::now();
-                let rendered = render(cfg, http, &item.payload, soul.token(&item.id).as_deref());
+                let rendered = render(cfg, http, &item.payload, soul.token(&item.id).as_deref(), service);
                 if rendered.is_ok() { crate::status::rendered(Process::Image, began.elapsed().as_millis() as u64); }
                 match &rendered {
                     Ok(_) => crate::status::image_answer(true, None),
@@ -348,7 +379,7 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
                 let mut delivered = Vec::new();
                 let mut refused = None;
                 for s in &spool {
-                    match deliver_one(cfg, http, soul, &item, s, token.as_deref()) {
+                    match deliver_one(cfg, http, soul, &item, s, token.as_deref(), service) {
                         Ok((id, why)) => { delivered.push(id); refused = refused.or(why); }
                         Err(f) => return (true, fail(cfg, soul, &item.id, Step::Deliver, f)),
                     }
@@ -377,7 +408,11 @@ fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], nam
 }
 
 pub fn spawn(cfg: Config, souls: Souls) {
-    crate::clip::spawn(cfg.clone(), souls.clone());
+    spawn_with_token(cfg, souls, ServiceToken::horaed());
+}
+
+pub fn spawn_with_token(cfg: Config, souls: Souls, service: ServiceToken) {
+    crate::clip::spawn_with_token(cfg.clone(), souls.clone(), service.clone());
     // The file drop: requests written straight into a soul's files/.
     let watched = souls.clone();
     std::thread::spawn(move || loop {
@@ -394,10 +429,11 @@ pub fn spawn(cfg: Config, souls: Souls) {
     for (name, delivering) in workers.chain(deliverer) {
         let cfg = cfg.clone();
         let souls = souls.clone();
+        let service = service.clone();
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering);
+                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering, &service);
                 if bounced {
                     std::thread::sleep(BACKOFF);
                 } else if !worked {
