@@ -395,13 +395,25 @@ PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>\n\
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n";
 
+/// A parse error's "error at L:C" counted from the caller's own first line,
+/// not from the prefixes put in front of it.
+fn caller_lines(msg: &str) -> String {
+    let skip = PROLOGUE.lines().count();
+    let Some(rest) = msg.strip_prefix("error at ") else { return msg.to_string() };
+    let Some((line, tail)) = rest.split_once(':') else { return msg.to_string() };
+    match line.parse::<usize>() {
+        Ok(n) if n > skip => format!("error at {}:{tail}", n - skip),
+        _ => msg.to_string(),
+    }
+}
+
 /// Parse with the store's base, rewrite with calamus, evaluate with the
 /// default view = the unnamed graph plus Horae's graph. Any error refuses.
 async fn sparql(app: Shared, id: (String, String), seen: Seen, text: String) -> Response {
     let soul = match open(&app, &id, &seen, crate::access::Need::Read) { Ok(s) => s, Err(r) => return r };
     let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), String> {
         let parser = spargebra::SparqlParser::new().with_base_iri(&soul.base).map_err(|e| e.to_string())?;
-        let mut query = parser.parse_query(&format!("{PROLOGUE}{text}")).map_err(|e| format!("SPARQL error: {e}"))?;
+        let mut query = parser.parse_query(&format!("{PROLOGUE}{text}")).map_err(|e| format!("SPARQL error: {}", caller_lines(&e.to_string())))?;
         calamus::rewrite(&mut query, &app.index, &calamus::Options { ontology_graph_prefixes: vec![], ontology_graphs: vec![] })
             .map_err(|e| format!("SPARQL error: refused, cannot prepare this query: {e}"))?;
         let mut prepared = SparqlEvaluator::new().for_query(query);
@@ -432,5 +444,15 @@ async fn sparql(app: Shared, id: (String, String), seen: Seen, text: String) -> 
         Ok(Ok((bytes, kind))) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
         Ok(Err(e)) => error(StatusCode::BAD_REQUEST, e),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_parse_error_counts_lines_from_the_callers_query() {
+        assert_eq!(super::caller_lines("error at 5:25: expected x"), "error at 1:25: expected x");
+        assert_eq!(super::caller_lines("error at 2:1: in the prefixes"), "error at 2:1: in the prefixes");
+        assert_eq!(super::caller_lines("something else"), "something else");
     }
 }

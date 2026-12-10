@@ -238,3 +238,17 @@ fn the_index_agrees_with_the_items_through_every_change() {
     assert_eq!(again.list(None).len(), 3);
     assert_eq!(again.list(Some(b.created_date)).len(), 3);
 }
+
+#[test]
+fn a_cancelled_item_leaves_nothing_in_the_spool() {
+    let soul = Soul::open(&temp_soul("spoolcancel", true)).unwrap();
+    let png = soul.spool.join("abc12345.png");
+    std::fs::write(&png, b"not really a png").unwrap();
+    let mut item = image("p", 1);
+    item.step = Some(Step::Deliver);
+    item.payload["spool"] = serde_json::json!([{ "path": png.display().to_string() }]);
+    let id = soul.add(item).unwrap().id;
+    assert!(png.exists());
+    soul.update(&id, |i| { let step = i.step; i.moved(Status::Cancelled, step); Ok(()) }).unwrap();
+    assert!(!png.exists(), "a cancelled item's spool file is deleted");
+}
