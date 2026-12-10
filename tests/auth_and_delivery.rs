@@ -489,6 +489,7 @@ struct MockUpstream {
     iris_renders: Arc<AtomicUsize>,
 }
 
+#[allow(clippy::result_large_err)]
 fn check_bearer(headers: &HeaderMap, state: &MockUpstream, count_expired: bool) -> Result<(), Response> {
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let Some(tok) = auth.strip_prefix("Bearer ") else {

@@ -49,6 +49,9 @@ pub fn find_soul(app: &App, org: &str, store: &str) -> Option<Arc<Soul>> {
     app.souls.list().iter().find(|s| s.org == org && s.name == store).cloned()
 }
 
+// A handler's error is the answer itself; boxing it would only move the
+// allocation, so the large Err is kept.
+#[allow(clippy::result_large_err)]
 fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Response> {
     find_soul(app, org, store).ok_or_else(|| {
         if app.gate.mode().is_enforced() {
@@ -60,12 +63,14 @@ fn soul(app: &App, (org, store): &(String, String)) -> Result<Arc<Soul>, Respons
 }
 
 /// The store, once the gate has let this caller do `need` to it.
+#[allow(clippy::result_large_err)]
 fn open(app: &App, id: &(String, String), seen: &Seen, need: crate::access::Need) -> Result<Arc<Soul>, Response> {
     let soul = soul(app, id)?;
     permit(app, seen, &soul, need)?;
     Ok(soul)
 }
 
+#[allow(clippy::result_large_err)]
 pub fn permit(app: &App, seen: &Seen, soul: &Soul, need: crate::access::Need) -> Result<(), Response> {
     // An owner record that cannot be read names no owner: nobody passes as one.
     let owner = app.keyring.owner().ok().flatten();
