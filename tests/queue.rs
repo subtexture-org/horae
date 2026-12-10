@@ -120,3 +120,70 @@ fn a_soul_with_no_squad_and_username_is_not_served() {
     let err = Soul::open(&temp_soul("unnamed", false)).err().expect("refused");
     assert!(err.to_string().contains("not served"), "{err}");
 }
+
+/// Nothing works on a dream or composes a prompt yet, so neither is taken:
+/// an item nothing can run would wait for ever.
+#[test]
+fn what_nothing_can_run_is_refused_at_the_door() {
+    use horae::item::first_step;
+    assert_eq!(first_step(Process::Image, &serde_json::json!({"prompt": "p"})).unwrap(), Some(Step::Render));
+    assert!(first_step(Process::Image, &serde_json::json!({"conversation": "c"})).unwrap_err().contains("compose"));
+    assert!(first_step(Process::Image, &serde_json::json!({"chevron": ">> x <<"})).unwrap_err().contains("compose"));
+    assert!(first_step(Process::Dream, &serde_json::json!({})).is_err());
+}
+
+/// A caller cannot set the keys horaed writes itself, and a momentId is an
+/// id or it is refused: it becomes a file name.
+#[test]
+fn a_callers_payload_is_made_safe() {
+    let mut p = serde_json::json!({
+        "prompt": "p", "momentId": "abc123",
+        "comfyFiles": [{"server": "s", "filename": "f"}], "comfyJob": {"server": "s", "promptId": "x"},
+        "spool": ["/somewhere"], "requestedBy": "someone", "renderedOn": "s",
+    });
+    horae::item::clean_payload(&mut p).unwrap();
+    assert_eq!(p, serde_json::json!({"prompt": "p", "momentId": "abc123"}));
+    for bad in ["../../x", "a/b", "", "Abc", "a b"] {
+        let mut p = serde_json::json!({"prompt": "p", "momentId": bad});
+        assert!(horae::item::clean_payload(&mut p).is_err(), "{bad:?} taken as a momentId");
+    }
+}
+
+/// A dropped file goes through the same door: own keys dropped, and a file
+/// asking for what nothing can run is left alone.
+#[test]
+fn a_dropped_file_is_taken_through_the_same_door() {
+    let dir = temp_soul("drop", true);
+    let soul = Soul::open(&dir).unwrap();
+    let files = dir.join(".horae/files");
+    let at = now().to_rfc3339();
+    std::fs::write(files.join("good1.json"), serde_json::json!({
+        "id": "good1", "createdDate": at, "process": "image", "origin": "direct",
+        "payload": {"prompt": "p", "comfyFiles": [{"server": "s"}]},
+    }).to_string()).unwrap();
+    std::fs::write(files.join("dream1.json"), serde_json::json!({
+        "id": "dream1", "createdDate": at, "process": "dream", "origin": "direct",
+    }).to_string()).unwrap();
+    assert_eq!(soul.pickup().unwrap(), 1);
+    let got = soul.get("good1").unwrap();
+    assert_eq!(got.step, Some(Step::Render));
+    assert_eq!(got.priority, 1);
+    assert!(got.payload.get("comfyFiles").is_none());
+    assert!(soul.get("dream1").is_none());
+}
+
+/// An origin copia does not declare falls back to the item's own.
+#[test]
+fn an_undeclared_copia_origin_falls_back_to_the_items_origin() {
+    let mut item = image("x", 1);
+    item.payload["copiaOrigin"] = "made-up".into();
+    let block = horae::copia::build(&item, "abc123", &item.created_date);
+    assert!(block.contains("<copia:origin>direct-prompt</copia:origin>"), "{block}");
+}
+
+/// A config key horaed does not have is an error, never ignored.
+#[test]
+fn a_config_typo_is_an_error() {
+    assert!(toml::from_str::<horae::config::Config>("port = 1220\n").is_ok());
+    assert!(toml::from_str::<horae::config::Config>("prot = 1220\n").is_err());
+}

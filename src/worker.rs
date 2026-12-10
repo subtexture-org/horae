@@ -71,8 +71,11 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
             body["denoising_strength"] = s.into();
         }
     }
-    if count > 1 && from_settings == 1 {
+    // imageCount is the whole count: one pass of that many, whatever the
+    // settings said.
+    if payload.get("imageCount").is_some() {
         body["batch_size"] = count.into();
+        body["n_iter"] = 1.into();
     }
     let resp = http.post(format!("{}/render", cfg.render_url.trim_end_matches('/')))
         .timeout(RENDER_TIMEOUT).json(&body).send().map_err(classify)?;
@@ -154,7 +157,7 @@ pub(crate) fn as_caller(token: Option<&str>, what: &str, build: impl Fn() -> req
 }
 
 /// The pand id of media already linked (by any spelling of relatedToId) to
-/// one of `targets`, if any. A lookup that fails is a bounce.
+/// one of `targets`, if any. A lookup pand could not answer is a bounce.
 pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>) -> Result<Option<String>, Failure> {
     let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(
@@ -165,12 +168,9 @@ pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: 
     let url = format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
     let resp = as_caller(token, "lookup", || http.get(&url)
         .query(&[("query", &query)]).header("Accept", "application/sparql-results+json").timeout(DELIVER_TIMEOUT))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body: String = resp.text().unwrap_or_default().chars().take(300).collect();
-        return Err(Failure::Bounce(format!("pand lookup {status}: {body}")));
-    }
-    let json: serde_json::Value = resp.json().map_err(|e| Failure::Bounce(format!("pand lookup unreadable: {e}")))?;
+    // pand busy or down is a bounce; pand refusing the question (4xx) is the
+    // item's fault and uses an attempt, so it cannot be asked for ever.
+    let json: serde_json::Value = check(resp, "pand lookup")?.json().map_err(|e| Failure::Bounce(format!("pand lookup unreadable: {e}")))?;
     let rows = json.pointer("/results/bindings").and_then(|b| b.as_array())
         .ok_or_else(|| Failure::Bounce(format!("pand lookup had no results: {json}")))?;
     let found: Vec<String> = rows.iter().filter_map(|r| r.pointer("/media/value")?.as_str().map(bracket)).collect();
