@@ -9,7 +9,7 @@ fn temp_soul(name: &str, with_user: bool) -> PathBuf {
     std::fs::create_dir_all(dir.join(".lex")).unwrap();
     let mut yml = String::from("name: t\ngenesis_sha: 0123456789abcdef0123456789abcdef01234567\n");
     if with_user {
-        yml.push_str("squad: 7r1pl3f0rc3\nusername: tester\n");
+        yml.push_str("squad: example-squad\nusername: tester\n");
     }
     std::fs::write(dir.join(".lex/repo.yml"), yml).unwrap();
     dir
@@ -41,7 +41,7 @@ fn the_file_is_the_record_and_the_graph_comes_back_from_it() {
     let soul = Soul::open(&dir).unwrap();
     let item = soul.get(&id).expect("item back from its file");
     assert_eq!(item.status, Status::Queued, "a claim held at a stop is released at start");
-    assert_eq!(soul.base, "https://repolex.ai/7r1pl3f0rc3/tester/");
+    assert_eq!(soul.base, "https://repolex.ai/example-squad/tester/");
     let n = soul.store.quads_for_pattern(None, None, None, Some(soul.graph.as_ref())).count();
     assert!(n >= 10, "graph rebuilt from the file, {n} statements");
 }
@@ -59,8 +59,8 @@ fn a_claim_is_taken_once_in_priority_then_age_order() {
     assert!(soul.claim(Process::Image, Step::Render, "image/3").unwrap().is_none());
 }
 
-/// m4xx's ask: calamus drops subtexture: names from its index, so a stored
-/// one would be hidden. No Horae store may hold a statement using one.
+/// calamus drops subtexture: names from its index, so a stored one would be
+/// hidden. No Horae store may hold a statement using one.
 #[test]
 fn no_store_holds_a_subtexture_name() {
     let soul = Soul::open(&temp_soul("nosubtexture", true)).unwrap();
@@ -99,7 +99,7 @@ fn a_subtexture_query_finds_horae_items() {
 fn the_copia_stamp_lands_before_the_pixels_and_replaces_an_old_one() {
     let png = std::fs::read(env!("CARGO_MANIFEST_DIR").to_string() + "/tests/tiny.png").unwrap();
     let mut item = image("a lighthouse", 1);
-    item.payload["chevron"] = "&sylkie \u{1b}[31m@cloud-nine".into();
+    item.payload["chevron"] = "&someone \u{1b}[31m@somewhere".into();
     let block = horae::copia::build(&item, "abc123", &item.created_date);
     assert!(block.contains("<pan:relatedToId>&lt;copia/Moment/abc123&gt;</pan:relatedToId>"));
     assert!(block.contains("<copia:origin>direct-prompt</copia:origin>"));
@@ -110,9 +110,7 @@ fn the_copia_stamp_lands_before_the_pixels_and_replaces_an_old_one() {
     let x = once.windows(17).position(|w| w == b"XML:com.adobe.xmp").unwrap();
     let idat = once.windows(4).position(|w| w == b"IDAT").unwrap();
     assert!(x < idat);
-    assert_eq!(once.len(), png.len() + (once.len() - png.len()), "only added bytes");
-    std::fs::write(std::env::temp_dir().join("horae-stamped.png"), &once).unwrap();
-    std::fs::write(std::env::temp_dir().join("horae-block.xml"), &block).unwrap();
+    assert!(once.len() > png.len(), "the stamp only adds bytes");
 }
 
 /// The Subtexture Standard, section 8: a store with no org and store name

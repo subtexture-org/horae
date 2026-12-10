@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 #[derive(Serialize, ToSchema)]
 pub struct ErrorBody {
     /// What was wrong, in words, naming the field when a field is the cause.
-    #[schema(example = "a clip item needs payload.seed (horaed fills in no value of its own)")]
+    #[schema(example = "a clip item needs payload.startImage")]
     pub error: String,
 }
 
@@ -23,7 +23,7 @@ pub struct EnqueueRefusal {
     /// One of enqueue_soul, enqueue_invalid, enqueue_bad_image, enqueue_stage, enqueue_queue.
     #[schema(example = "enqueue_invalid")]
     pub error: String,
-    #[schema(example = "origin \"claude-code-share\" mode \"see_only\": see_only requires staged image bytes (image-b64)")]
+    #[schema(example = "origin \"import\" mode \"see_only\": see_only requires staged image bytes (image-b64)")]
     pub detail: String,
 }
 
@@ -31,16 +31,16 @@ pub struct EnqueueRefusal {
 #[derive(Serialize, ToSchema)]
 pub struct EnqueueAnswer {
     /// The new queue item's id (12 lowercase letters and digits).
-    #[schema(example = "gydg9qd719pw")]
+    #[schema(example = "abc123def456")]
     pub id: String,
 }
 
 /// One store's item counts, by status.
 #[derive(Serialize, ToSchema)]
 pub struct StoreCounts {
-    #[schema(example = "7r1pl3f0rc3")]
+    #[schema(example = "example-squad")]
     pub org: String,
-    #[schema(example = "s3lk13")]
+    #[schema(example = "alice")]
     pub store: String,
     /// Items per status (queued, running, completed, failed, cancelled); a status with none is left out.
     pub counts: BTreeMap<String, usize>,
@@ -124,12 +124,12 @@ pub struct AsOf {
 
 #[derive(Serialize, ToSchema)]
 pub struct StoreInfo {
-    #[schema(example = "7r1pl3f0rc3")]
+    #[schema(example = "example-squad")]
     pub org: String,
-    #[schema(example = "s3lk13")]
+    #[schema(example = "alice")]
     pub store: String,
     /// The store's address space.
-    #[schema(example = "https://repolex.ai/7r1pl3f0rc3/s3lk13/")]
+    #[schema(example = "https://repolex.ai/example-squad/alice/")]
     pub base: String,
     /// The soul folder the queue lives in.
     pub folder: String,
@@ -140,7 +140,7 @@ pub struct StoreInfo {
 pub struct QueueList {
     /// The moment this list was taken; pass it back as `since` for the next poll.
     pub snapshot: String,
-    #[schema(example = "7r1pl3f0rc3/s3lk13")]
+    #[schema(example = "example-squad/alice")]
     pub store: String,
     pub items: Vec<crate::item::QueueItem>,
 }
@@ -157,7 +157,8 @@ pub struct ImagePayload {
     pub conversation: Option<String>,
     /// Render settings passed to Iris's /render as they are (sdapi txt2img fields:
     /// width, height, steps, cfg_scale, seed, subseed, sampler_name, batch_size, ...).
-    /// horaed sets only `prompt` in them.
+    /// horaed sets `prompt` in them, `batch_size` when `imageCount` is sent,
+    /// and `reference_b64` and `denoising_strength` for image-to-image.
     #[schema(value_type = Object)]
     pub settings: Option<serde_json::Value>,
     /// How many pictures, 1 to 4. Without it, batch_size × n_iter from `settings`.
@@ -169,7 +170,7 @@ pub struct ImagePayload {
     pub set_ids: Option<Vec<String>>,
     /// image-to-image: the start picture's Pan id (bare or `<pan/Image/{id}>`). horaed reads it
     /// from Pan, sends it to Iris's /render as reference_b64, and links the new pictures to it.
-    #[schema(example = "<pan/Image/gtoquhei>")]
+    #[schema(example = "<pan/Image/abcd1234>")]
     pub start_image: Option<String>,
     /// How far image-to-image moves from the start picture, 0 to 1, sent to Iris as
     /// denoising_strength; forge's default when not sent.
@@ -191,7 +192,7 @@ pub struct ClipPayload {
     #[schema(example = "She turns toward the window. The camera is fixed.")]
     pub prompt: String,
     /// The start still in Pan: a bare id or `<pan/Image/{id}>`.
-    #[schema(example = "<pan/Image/gtoquhei>")]
+    #[schema(example = "<pan/Image/abcd1234>")]
     pub start_image: String,
     /// The noise seed; 42 when not sent.
     #[schema(example = 42)]

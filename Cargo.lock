@@ -193,7 +193,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "calamus"
 version = "0.1.2"
-source = "git+https://github.com/repolex-ai/calamus#3d94fd0cb1497eb7c4122df5b9a45af24f5501ec"
+source = "git+https://github.com/repolex-ai/calamus?rev=3d94fd0cb1497eb7c4122df5b9a45af24f5501ec#3d94fd0cb1497eb7c4122df5b9a45af24f5501ec"
 dependencies = [
  "oxrdf",
  "oxttl",

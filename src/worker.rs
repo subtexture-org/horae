@@ -1,6 +1,6 @@
 //! The image worker: claim at step render, POST Iris /render, keep the PNGs
 //! in `.horae/spool/`, move to step deliver. Delivery (stamp the copia block,
-//! POST pand /stores/{id}/media) runs only when `deliver = true` in the config.
+//! POST pand /pan/{org}/{store}/media) runs only when `deliver = true` in the config.
 //!
 //! A refusal that is not the item's fault (Iris or pand down, busy, 5xx)
 //! puts it back in line with no attempt used. A 4xx counts an attempt, and
@@ -128,17 +128,14 @@ fn bracket(iri: &str) -> String {
 /// The pand id of a picture already stored for this Moment, if any. A lookup
 /// that fails is a bounce: not knowing is a reason to wait, never to send.
 ///
-/// The Moment is asked for under both of its addresses: the old one
-/// (`https://repolex.ai/copia/Moment/{id}`) and the store-scoped one pand
-/// gives the same `<copia/Moment/{id}>` once its store has a root
-/// (`{base}copia/Moment/{id}`). Asking for only one would find nothing on
-/// the other side of the migration, and the picture would be sent twice.
+/// The Moment is asked for under both addresses pand may hold it at: the
+/// global one (`https://repolex.ai/copia/Moment/{id}`) and the store-scoped
+/// one (`{base}copia/Moment/{id}`). Asking for only one could miss a picture
+/// already stored, and it would be sent twice.
 fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str, token: Option<&str>) -> Result<Option<String>, Failure> {
     find_linked(cfg, http, soul, &[copia::moment_iri(moment), format!("{}copia/Moment/{moment}", soul.base)], token)
 }
 
-/// The pand id of media already linked (by any spelling of relatedToId) to
-/// one of `targets`, if any. A lookup that fails is a bounce.
 /// One request to pand as the caller: with their token when there is one.
 /// A refused token (an expired grant) is logged and the request is sent once
 /// more without it, as delivery does; who may do what is pand's to decide.
@@ -156,6 +153,8 @@ pub(crate) fn as_caller(token: Option<&str>, what: &str, build: impl Fn() -> req
     Ok(resp)
 }
 
+/// The pand id of media already linked (by any spelling of relatedToId) to
+/// one of `targets`, if any. A lookup that fails is a bounce.
 pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>) -> Result<Option<String>, Failure> {
     let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(

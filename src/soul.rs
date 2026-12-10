@@ -1,5 +1,5 @@
 //! One soul's queue: files in `<soul>/.horae/files/`, and the graph built
-//! from them, held in memory. `.horae/` is git-ignored in every soul repo.
+//! from them, held in memory. `.horae/` belongs in the soul repo's `.gitignore`.
 //!
 //! The file is the record and is never deleted. Every change writes the file
 //! first (atomically: temp file, then rename), then replaces the item's
@@ -23,8 +23,7 @@ pub struct Soul {
     pub org: String,
     pub name: String,
     pub root: PathBuf,
-    /// `https://repolex.ai/{squad}/{user}/`, or `https://repolex.ai/` until
-    /// the repo has a squad and username.
+    /// `https://repolex.ai/{squad}/{user}/`.
     pub base: String,
     pub username: Option<String>,
     pub squad: Option<String>,
@@ -80,7 +79,7 @@ impl Soul {
     }
 
     /// This soul's store as `{org}/{store}`, the same two names in every
-    /// daemon's URL (`/pan/7r1pl3f0rc3/s3lk13/...`).
+    /// daemon's URL (`/pan/{org}/{store}/...`).
     pub fn pan_store(&self) -> String {
         format!("{}/{}", self.org, self.name)
     }
@@ -124,7 +123,7 @@ impl Soul {
     }
 
     /// Take request files a caller dropped into `files/` itself (the file
-    /// drop: subtexture docs/horae/2026_11_20_HORAE_QUEUE_FILE_DROP_SPEC.md).
+    /// drop).
     /// Only ids not held yet; a file that is not a readable request is left
     /// untouched and named once. Returns how many were taken.
     pub fn pickup(&self) -> Result<usize> {
@@ -316,9 +315,9 @@ impl Soul {
 }
 
 /// The stores with work at this step, in the order their next items would be
-/// taken across all stores: lowest priority first, then oldest. Priority is a
-/// fleet-wide order, not a per-store one; walking stores by name let one
-/// store's backfill starve every store whose name sorts after it.
+/// taken across all stores: lowest priority first, then oldest. Priority is
+/// one order across every store, not a per-store one, so one store's long
+/// backlog cannot hold back another store's urgent item.
 pub fn by_next(souls: &[std::sync::Arc<Soul>], process: Process, step: Step) -> Vec<std::sync::Arc<Soul>> {
     let mut keyed: Vec<_> = souls.iter()
         .filter_map(|s| s.next_key(process, step).map(|k| (k, s.clone())))

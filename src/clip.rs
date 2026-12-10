@@ -5,7 +5,7 @@
 //! server, because the uploaded still and the finished file are on its disk:
 //! the first request goes to `/gen/ltx/pick/...` and Arke names the server it
 //! chose in `X-Arke-Server`; every later request for that clip goes to
-//! `/gen/ltx/on/{server}/...` (iris docs/2026_11_20_GEN_ROUTES.md).
+//! `/gen/ltx/on/{server}/...`.
 //!
 //! The graph is an LTX-2.5 image-to-video workflow (`workflows/`): one
 //! start still and a sentence, nothing more: no end stills or keyframes. The sentence goes to the renderer exactly as written.
@@ -40,9 +40,9 @@ pub const REQUIRED: [&str; 2] = ["prompt", "startImage"];
 const SEED: i64 = 42;
 
 /// The aspect ratios LTX's workflow sizes correctly: exactly the options of
-/// its ResolutionSelector node (ComfyUI comfy_extras.nodes_resolution, read
-/// from the clip server's object_info 2026-11-21). A request names one by its
-/// ratio ("3:4"). horaed picks the nearest to the still's own shape.
+/// its ResolutionSelector node (ComfyUI comfy_extras.nodes_resolution), each
+/// with its short form ("3:4"). horaed picks the nearest to the still's own
+/// shape.
 pub const RATIOS: [(&str, &str); 8] = [
     ("1:1", "1:1 (Square)"), ("2:3", "2:3 (Portrait Photo)"), ("3:2", "3:2 (Photo)"),
     ("3:4", "3:4 (Portrait Standard)"), ("4:3", "4:3 (Standard)"),
@@ -73,14 +73,14 @@ fn text<'a>(p: &'a serde_json::Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
 }
 
-/// A still from the soul's pand store, by its short address.
-/// A still's Pan id, from either its bare id (`ayljxh5u`) or an address
-/// (`<pan/Image/ayljxh5u>`, or the full https form): the last segment.
+/// A still's Pan id, from either its bare id (`abcd1234`) or an address
+/// (`<pan/Image/abcd1234>`, or the full https form): the last segment.
 pub(crate) fn still_id(address: &str) -> &str {
     let a = address.trim().trim_start_matches('<').trim_end_matches('>');
     a.rsplit('/').next().unwrap_or(a)
 }
 
+/// A still from pand, by its id or address.
 pub(crate) fn fetch_still(cfg: &Config, http: &reqwest::blocking::Client, address: &str, token: Option<&str>) -> Result<Vec<u8>, Failure> {
     let id = still_id(address);
     let url = format!("{}/pan/media/{}", cfg.pan_url.trim_end_matches('/'), urlencode(id));
@@ -538,9 +538,9 @@ mod tests {
 
     #[test]
     fn stills_link_by_address() {
-        assert_eq!(still_id("ayljxh5u"), "ayljxh5u");
-        assert_eq!(still_id("<pan/Image/ayljxh5u>"), "ayljxh5u");
-        assert_eq!(still_id("https://repolex.ai/7r1pl3f0rc3/3un0m14/pan/Image/ayljxh5u"), "ayljxh5u");
+        assert_eq!(still_id("abcd1234"), "abcd1234");
+        assert_eq!(still_id("<pan/Image/abcd1234>"), "abcd1234");
+        assert_eq!(still_id("https://repolex.ai/example-squad/alice/pan/Image/abcd1234"), "abcd1234");
     }
 
     #[test]

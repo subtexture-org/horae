@@ -1,6 +1,6 @@
 //! One queue item: the file is the record, the graph mirrors it.
 //!
-//! Field names are the ontology's (ontology/horae.ttl 0.1.0), so the JSON
+//! Field names are the ontology's (ontology/horae.ttl), so the JSON
 //! file and the graph say the same thing in the same words.
 
 use chrono::{DateTime, FixedOffset, Local};
@@ -56,8 +56,8 @@ pub struct QueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// What the work is made from (see ImagePayload and ClipPayload), plus
-    /// what horaed records as it goes: spool, delivered, comfyJob, renderedOn,
-    /// requestedBy, copiaOrigin.
+    /// what horaed records as it goes: spool, delivered, comfyJob, comfyFiles,
+    /// renderedOn, tokenRefused, requestedBy, requestedThrough.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub payload: serde_json::Value,
@@ -152,8 +152,8 @@ impl QueueItem {
 
 /// Where a new item starts: an image with a prompt at render, an image with
 /// a conversation at compose, a clip with a prompt and a start still at
-/// render; dreams with no step yet. The one rule
-/// for every way in (HTTP, the old door's add, a dropped file).
+/// render; dreams with no step yet. The one rule for every way in (the
+/// queue route, the enqueue route, a dropped file).
 pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Option<Step>, String> {
     let has = |k: &str| payload.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty());
     match process {

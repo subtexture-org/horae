@@ -1,7 +1,3 @@
-# 0.1.1: claimedBy example names a generic server instead of a machine on one
-# network. Comment text only; no class or property changed. Per goodlux.
-
-
 @prefix horae:      <https://repolex.ai/ontology/horae/> .
 @prefix subtexture: <https://repolex.ai/ontology/subtexture/> .
 @prefix owl:        <http://www.w3.org/2002/07/owl#> .
@@ -83,7 +79,7 @@ horae:updatedDate a owl:DatatypeProperty ;
 horae:relatedToId a owl:ObjectProperty ;
     owl:equivalentProperty subtexture:relatedToId ;
     rdfs:label "relatedToId" ;
-    rdfs:comment "Related Things (`<copia/Moment/{id}>`, `<pan/Image/{id}>`, `<pan/Video/{id}>`, `<pan/VideoSet/{id}>`, `<copia/Dream/{id}>`); multi-valued." ;
+    rdfs:comment "Related Things (`<copia/Moment/{id}>`, `<pan/Image/{id}>`, `<pan/Video/{id}>`, `<pan/VideoSet/{id}>`); multi-valued." ;
     rdfs:domain horae:QueueItem ;
     rdfs:range subtexture:Thing .
 
@@ -137,7 +133,7 @@ horae:claimedDate a owl:DatatypeProperty ;
 
 horae:claimedBy a owl:DatatypeProperty ;
     rdfs:label "claimedBy" ;
-    rdfs:comment "Worker and machine holding the active claim (e.g. 'clip/server-1'); written by horaed." ;
+    rdfs:comment "The worker holding the active claim (e.g. 'image/1', 'clip/3', 'clip/deliver'); written by horaed." ;
     rdfs:domain horae:QueueItem ;
     rdfs:range xsd:string .
 
