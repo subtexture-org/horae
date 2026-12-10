@@ -1,117 +1,125 @@
 # horae
 
-Horae, the always-on work queue for Subtexture.
+Horae is a work-queue daemon for Subtexture. It keeps one queue of image and
+clip render jobs per store, hands each job to a render server, delivers the
+result, and keeps a record of every job.
 
-Horae takes requests from souls (a picture to render, a clip to make, a dream
-to run), does them in order, and keeps a receipt for every one. Each request is
-written as a file in the soul's repo first; that file is the record and never
-goes away. Horae loads it into the soul's own graph and marks it in progress,
-then done.
+- `horaed` is the daemon. It listens on `127.0.0.1:1220`.
+- `horae` is the command line. It starts and stops the daemon and runs
+  SPARQL against your queue.
 
-## Run
+## What it does
 
-    cargo install --path .   # puts horae and horaed on your PATH
-    horae start     # brings up horaed, the daemon
-    horae stop      # takes it down
-    horae query '<id>' [name=value ...] [--json]   # runs a stored query
-    horae sparql "<sparql text>" [--json]          # runs SPARQL you type
+A store is one soul repository: a folder with a `.lex/repo.yml` that names a
+`squad` and a `username`. Horae calls the squad the store's *org* and the
+username its *store* name, so the store `example-squad/alice` has its queue at
+`/horae/example-squad/alice/queue`.
 
-`query <name>` runs a stored query: a Query document saved in your soul or
-delivered by a kit, fetched through gitlexd with its parameters filled in.
-Horae runs only queries whose service is `horae`. Any other is refused, and
-the refusal names `syrinx query '<id>'`. A stored query is named by its id
-exactly as stored, brackets included and quoted: `horae query
-'<soul/Query/recent>'`. `query` with no id lists your
-stored queries. `sparql "<text>"` runs SPARQL you type (`-` reads standard
-input). Both ask the queue of the soul you are standing in.
+For each job (a *queue item*) horaed:
 
-`horaed` is the daemon. `horae` is the command line.
+1. takes the request over HTTP, or from a JSON file dropped into the store's
+   `.horae/files/` folder;
+2. renders it: images through the Iris render gateway (`POST /render`), clips
+   through Iris's LTX image-to-video route (`/gen/ltx/...`);
+3. keeps the result in `.horae/spool/`;
+4. delivers it to pand (`POST /pan/{org}/{store}/media`) and marks the item
+   completed.
 
-Settings are in `~/.config/subtexture/horae/config.toml`, or
-`$SUBTEXTURE_CONFIG_DIR/horae/config.toml`. With no file at all,
-horaed runs on its defaults: port 1220, Iris at 127.0.0.1:1215, pand at
-127.0.0.1:7401, Syrinx at 127.0.0.1:7405, delivery to pand on. The souls it
-serves come from Syrinx (`GET /squad`).
+Every item is a JSON file in `.horae/files/`. The file is the record and is
+never deleted. horaed also keeps an in-memory RDF graph per store, built from
+those files at start, which you can query with SPARQL.
 
-The pid file is in `~/.local/state/subtexture/run/` and the log in
-`~/.local/state/subtexture/logs/`. Paths are resolved by tessera, the same way
-for every Subtexture daemon.
+Items that need a prompt composed first (from a conversation or a chevron), and
+`dream` items, are refused when they arrive. Nothing in Horae does that work.
 
-## Where things live
+## Install
 
-For each soul, inside its own `.horae/` folder (git-ignored):
+You need a Rust toolchain.
 
-- `files/{id}.json` — one file per queue item. The record. Never deleted.
-- `spool/` — finished pictures waiting to be handed to pand.
+```sh
+cargo install --path . --locked
+```
 
-The graph that SPARQL reads is built from the files in memory at every start;
-nothing of it is kept on disk.
+This puts `horae` and `horaed` in `~/.cargo/bin`. `horae` looks for `horaed`
+in the same folder as itself.
 
-## Interface spec
+Run the tests with `cargo test`.
 
-horaed serves its own Swagger, like pand: browse `http://127.0.0.1:1220/horae/swagger-ui/`,
-or fetch the OpenAPI document at `/horae/api-docs/openapi.json`. It lists every route, what each
-takes (including the image and clip payloads) and what each answers.
+## Start and stop
+
+```sh
+horae daemon start      # start horaed in the background
+horae daemon stop       # stop it (SIGTERM, then SIGKILL after 5 s)
+horae daemon restart    # stop, then start
+horae daemon status     # pid and a one-line summary of /horae/health
+horae daemon status --json   # the health answer as JSON
+horae daemon run        # run horaed in the foreground, logging to the terminal
+```
+
+`horae start`, `horae stop`, `horae restart` and `horae status` are short forms
+of the same commands. `status` exits 1 when horaed does not answer.
+
+## Querying your queue
+
+Run these from inside a store folder. `horae` finds the nearest `.lex/repo.yml`
+to learn which store you mean.
+
+```sh
+horae sparql 'SELECT ?item ?status WHERE { ?item horae:status ?status } LIMIT 5'
+horae sparql - < query.rq          # read the query from standard input
+horae query                        # list your stored queries (needs gitlexd)
+horae query '<soul/Query/recent>'  # run a stored query by its id
+```
+
+See [SPARQL queries](docs/2026_12_10_HORAE_SPARQL_QUERIES.md).
 
 ## Routes
 
-The Subtexture Standard's shape, `/{app}/{org}/{store}/...`: org is the soul's
-squad and store its username, from `.lex/repo.yml`. A soul without both is not
-served.
-
-    GET  /horae/health
-    GET  /horae/whoami                                 who horaed takes the caller to be
-    GET  /horae/stores                                 org, store, base, folder, as_of
-    POST /horae/{org}/{store}/queue                    add an item
-    GET  /horae/{org}/{store}/queue[?since=RFC3339]    list items
-    GET  /horae/{org}/{store}/queue/{item}
-    POST /horae/{org}/{store}/queue/{item}/cancel      while queued
-    GET|POST /horae/{org}/{store}/sparql               read-only SPARQL, through calamus
-    POST /horae/{org}/{store}/enqueue                  the body coquette sends
-
-A request may also be filed with no daemon running: write `{id}.json` into the
-soul's `.horae/files/` (temp file, then rename). horaed takes it within 2 seconds.
-
-An image item: `{"process": "image", "origin": "direct", "payload": {"prompt": "..."}}`.
-
-The vocabulary is `ontology/horae.ttl`.
-
-## What a clip request carries
-
-A clip request names its start still by Pan id; it does not carry a picture.
-horaed reads the still from Pan, uploads it to the clip server as it is, and
-posts the image-to-video workflow `workflows/image-to-video.json` (ComfyUI API
-format) with four inputs set and nothing else changed:
-
-| Node | Input | Set to |
+| Method | Path | Auth |
 |---|---|---|
-| `405:376` | `value` | the request's prompt, verbatim |
-| `i1` | `image` | the uploaded still's name |
-| `405:339` | `noise_seed` | the request's seed, 42 when none is sent |
-| `409` | `aspect_ratio` | the LTX ratio nearest the still's shape (1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9) |
+| GET | `/horae/health` | open |
+| GET | `/horae/whoami` | open |
+| GET | `/horae/stores` | open (`folder` shown only to readers) |
+| GET | `/horae/swagger-ui/` | open |
+| GET | `/horae/api-docs/openapi.json` | open |
+| POST | `/horae/{org}/{store}/queue` | write |
+| GET | `/horae/{org}/{store}/queue[?since=RFC3339]` | read |
+| GET | `/horae/{org}/{store}/queue/{item}` | read |
+| POST | `/horae/{org}/{store}/queue/{item}/cancel` | write |
+| GET, POST | `/horae/{org}/{store}/sparql` | read |
+| POST | `/horae/{org}/{store}/enqueue` | write |
 
-The workflow sizes and centre-crops the still itself, in both of its stages,
-and holds every other value (12 seconds, 2.1 megapixels, strength 0.8,
-img_compression 35, 24 fps). Workflow files live in `workflows/`, one
-standard file per kind of work, named for what it does.
+Details, examples and error codes: [HTTP API](docs/2026_12_10_HORAE_HTTP_API.md).
 
-When the clip is in Pan, horaed sets its `renderPrompt`, and adds
-`relatedToId <pan/Video/{clip}>` to the start still, so the still names the
-clips made from it as the clip names its still.
+## Where things live
 
-POST `/horae/{org}/{store}/queue` with `"process": "clip"` and a payload of:
+| Path | What |
+|---|---|
+| `~/.config/subtexture/horae/config.toml` | Horae's settings (optional) |
+| `~/.config/subtexture/config.toml` | shared `[ports]` and `auth_mode` |
+| `~/.config/subtexture/stores.toml` | store folders to serve |
+| `~/.config/subtexture/identity/` | `jwks.json`, `grants.json`, `owner.json` |
+| `~/.local/state/subtexture/run/horaed.pid` | pid file |
+| `~/.local/state/subtexture/logs/horaed.log` | log (when started with `horae daemon start`) |
+| `<store>/.horae/files/{id}.json` | one file per queue item |
+| `<store>/.horae/spool/` | rendered or imported media waiting for delivery |
+| `<store>/.horae/tokens/{id}` | the caller's bearer token for an unfinished item |
 
-| Field | Type | What it is |
-|---|---|---|
-| `prompt` | text, required | The motion prompt, sent to LTX verbatim. |
-| `startImage` | text, required | The start still in Pan: a bare id (`abcd1234`) or `<pan/Image/abcd1234>`. |
-| `seed` | integer, optional | The noise seed; 42 when not sent. |
-| `setId` | text, optional | The Pan VideoSet the clip joins. |
+Add `.horae/` to each store's `.gitignore`. horaed does not do this for you.
 
-```json
-{"process": "clip", "payload": {
-  "prompt": "She turns toward the window. The camera is fixed.",
-  "startImage": "<pan/Image/abcd1234>", "seed": 42, "setId": "my-film"}}
-```
+The config and state folders follow `SUBTEXTURE_CONFIG_DIR`,
+`SUBTEXTURE_STATE_DIR`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. See
+[configuration](docs/2026_12_10_HORAE_CONFIGURATION.md).
 
-The full interface is in horaed's Swagger (see Interface spec).
+## Documentation
+
+- [Configuration](docs/2026_12_10_HORAE_CONFIGURATION.md)
+- [HTTP API](docs/2026_12_10_HORAE_HTTP_API.md)
+- [Item lifecycle](docs/2026_12_10_HORAE_ITEM_LIFECYCLE.md)
+- [SPARQL queries](docs/2026_12_10_HORAE_SPARQL_QUERIES.md)
+- The vocabulary: [`ontology/horae.ttl`](ontology/horae.ttl)
+- The clip workflow: [`workflows/image-to-video.json`](workflows/image-to-video.json)
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE).
