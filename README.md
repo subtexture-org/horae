@@ -68,8 +68,11 @@ to learn which store you mean.
 horae sparql 'SELECT ?item ?status WHERE { ?item horae:status ?status } LIMIT 5'
 horae sparql - < query.rq          # read the query from standard input
 horae query                        # list your stored queries (needs gitlexd)
-horae query '<soul/Query/recent>'  # run a stored query by its id
+horae query '<soul/Query/my-waiting-items>'  # run a stored query by its id
 ```
+
+`horae query` runs only stored queries whose `service` is `horae`. For any
+other service it refuses and names the tool to run it with.
 
 See [SPARQL queries](docs/2026_12_10_HORAE_SPARQL_QUERIES.md).
 
@@ -82,12 +85,12 @@ See [SPARQL queries](docs/2026_12_10_HORAE_SPARQL_QUERIES.md).
 | GET | `/horae/stores` | open (`folder` shown only to readers) |
 | GET | `/horae/swagger-ui/` | open |
 | GET | `/horae/api-docs/openapi.json` | open |
-| POST | `/horae/{org}/{store}/queue` | write |
+| POST | `/horae/{org}/{store}/queue` | write: add one item, in the queue item's own shape |
 | GET | `/horae/{org}/{store}/queue[?since=RFC3339]` | read |
 | GET | `/horae/{org}/{store}/queue/{item}` | read |
 | POST | `/horae/{org}/{store}/queue/{item}/cancel` | write |
 | GET, POST | `/horae/{org}/{store}/sparql` | read |
-| POST | `/horae/{org}/{store}/enqueue` | write |
+| POST | `/horae/{org}/{store}/enqueue` | write: add an image from a render request (mode, prompt, settings); Horae sets the priority |
 
 Details, examples and error codes: [HTTP API](docs/2026_12_10_HORAE_HTTP_API.md).
 
