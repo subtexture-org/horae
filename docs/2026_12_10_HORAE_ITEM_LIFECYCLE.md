@@ -175,8 +175,9 @@ next time; its old job is forgotten.
 `POST /horae/{org}/{store}/queue/{item}/cancel` works only on a `queued` item,
 at any step. Anything else answers 409. A `running` item cannot be stopped.
 
-A cancelled item keeps its file and its step. Its token file is deleted. Any
-files it had in `.horae/spool/` stay there.
+A cancelled item keeps its file and its step. Its token file is deleted, and
+so are any files it had in `.horae/spool/`. A failed item keeps its spool
+files, so its render is not lost if it is queued again.
 
 ## Restart
 
@@ -236,9 +237,9 @@ Inside each store folder:
 |---|---|---|
 | `.horae/files/{id}.json` | The item, as the API shows it. The record. | Never. |
 | `.horae/files/.{id}.json.tmp` | Brief temporary copy while a change is written. | Renamed over the file at once. |
-| `.horae/spool/{moment}.png` | A rendered picture waiting for delivery. | When the item completes. |
-| `.horae/spool/{moment}.jpg`, `.webp`, `.png` | A picture from `see_only`, waiting for delivery. | When the item completes. |
-| `.horae/spool/{id}.mp4` | A rendered clip waiting for delivery. | When the item completes. |
+| `.horae/spool/{moment}.png` | A rendered picture waiting for delivery. | When the item completes or is cancelled. |
+| `.horae/spool/{moment}.jpg`, `.webp`, `.png` | A picture from `see_only`, waiting for delivery. | When the item completes or is cancelled. |
+| `.horae/spool/{id}.mp4` | A rendered clip waiting for delivery. | When the item completes or is cancelled. |
 | `.horae/tokens/{id}` | The bearer token the caller sent, mode `0600`, so delivery can act as the caller. Never in the item file or the graph. | When the item completes, fails or is cancelled. |
 
 Every change writes the file first (temporary file, then rename), then updates

@@ -48,8 +48,8 @@ PREFIX rdf:        <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX xsd:        <http://www.w3.org/2001/XMLSchema#>
 ```
 
-They are added as four lines before your query, so a parse error's line number
-is four more than the line in your text.
+They are added as four lines before your query. A parse error's line number
+still counts from the first line of your own text.
 
 ## Base address
 

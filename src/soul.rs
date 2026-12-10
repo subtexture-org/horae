@@ -462,6 +462,13 @@ impl Soul {
         if matches!(item.status, Status::Completed | Status::Failed | Status::Cancelled) {
             let _ = std::fs::remove_file(self.tokens.join(&item.id));
         }
+        // A cancelled item will never be delivered: its spooled files go.
+        // A failed one keeps them, so its render is not lost if it is retried.
+        if item.status == Status::Cancelled {
+            for path in spool_paths(&item.payload) {
+                if Path::new(&path).starts_with(&self.spool) { let _ = std::fs::remove_file(&path); }
+            }
+        }
         items.put(item.clone());
         Ok(item)
     }
@@ -552,6 +559,14 @@ impl Soul {
         item.claimed_by = Some(by.to_string());
         self.save(&mut items, item).map(Some)
     }
+}
+
+/// The files an item's `payload.spool` lists: each entry an object with a
+/// `path`, or a bare path.
+fn spool_paths(payload: &serde_json::Value) -> Vec<String> {
+    payload.get("spool").and_then(|s| s.as_array()).into_iter().flatten()
+        .filter_map(|v| v.as_str().or_else(|| v.get("path").and_then(|p| p.as_str())).map(String::from))
+        .collect()
 }
 
 /// The stores with work at this step, in the order their next items would be
