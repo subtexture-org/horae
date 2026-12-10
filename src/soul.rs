@@ -10,9 +10,103 @@ use crate::item::{first_step, now, valid_id, Process, QueueItem, Status, Step, H
 use anyhow::{anyhow, Context, Result};
 use oxigraph::model::{GraphName, Literal, NamedNode, NamedOrBlankNodeRef, Quad};
 use oxigraph::store::Store;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+
+type When = chrono::DateTime<chrono::FixedOffset>;
+/// Claim order: priority number, created, id.
+type ClaimKey = (i64, When, String);
+
+/// Every item by id, plus what the hot paths ask of them kept up to date as
+/// items change, so claiming, health and the store list never walk every
+/// item. Changed only through `put`, which keeps the two in step; read
+/// through `Deref` like the map it wraps.
+#[derive(Default)]
+struct Items {
+    all: BTreeMap<String, QueueItem>,
+    /// Queued items per (process, step), in claim order: lowest priority
+    /// number, then oldest, then id.
+    queued: BTreeMap<(&'static str, &'static str), BTreeSet<ClaimKey>>,
+    /// Items per status.
+    statuses: BTreeMap<&'static str, usize>,
+    /// Queued or running items per (process, step); "none" when unstepped.
+    waiting: BTreeMap<(&'static str, &'static str), usize>,
+    /// Queued or running items at render or deliver, oldest first.
+    active: BTreeSet<(When, String)>,
+    /// Per process, the latest `updatedDate` of a completed item.
+    last_completed: BTreeMap<&'static str, When>,
+}
+
+fn step_str(step: Option<Step>) -> &'static str {
+    step.map(|s| s.as_str()).unwrap_or("none")
+}
+
+impl Items {
+    fn from_map(all: BTreeMap<String, QueueItem>) -> Items {
+        let mut items = Items::default();
+        for item in all.into_values() { items.put(item); }
+        items
+    }
+
+    /// Insert or replace an item, moving it in every index.
+    fn put(&mut self, item: QueueItem) {
+        if let Some(old) = self.all.remove(&item.id) { self.unindex(&old); }
+        self.index(&item);
+        self.all.insert(item.id.clone(), item);
+    }
+
+    fn index(&mut self, i: &QueueItem) {
+        *self.statuses.entry(i.status.as_str()).or_insert(0) += 1;
+        match i.status {
+            Status::Queued | Status::Running => {
+                *self.waiting.entry((i.process.as_str(), step_str(i.step))).or_insert(0) += 1;
+                if matches!(i.step, Some(Step::Render | Step::Deliver)) {
+                    self.active.insert((i.created_date, i.id.clone()));
+                }
+                if let (Status::Queued, Some(step)) = (i.status, i.step) {
+                    self.queued.entry((i.process.as_str(), step.as_str())).or_default()
+                        .insert((i.priority, i.created_date, i.id.clone()));
+                }
+            }
+            Status::Completed => {
+                let last = self.last_completed.entry(i.process.as_str()).or_insert(i.updated_date);
+                if i.updated_date > *last { *last = i.updated_date; }
+            }
+            _ => {}
+        }
+    }
+
+    /// Undo `index` for an item's old state. `last_completed` stays: it is
+    /// the latest completion ever seen, and an item never leaves completed.
+    fn unindex(&mut self, i: &QueueItem) {
+        fn dec<K: Ord>(m: &mut BTreeMap<K, usize>, k: K) {
+            if let Some(n) = m.get_mut(&k) { *n -= 1; if *n == 0 { m.remove(&k); } }
+        }
+        dec(&mut self.statuses, i.status.as_str());
+        if matches!(i.status, Status::Queued | Status::Running) {
+            dec(&mut self.waiting, (i.process.as_str(), step_str(i.step)));
+            self.active.remove(&(i.created_date, i.id.clone()));
+            if let (Status::Queued, Some(step)) = (i.status, i.step) {
+                let key = (i.process.as_str(), step.as_str());
+                if let Some(set) = self.queued.get_mut(&key) {
+                    set.remove(&(i.priority, i.created_date, i.id.clone()));
+                    if set.is_empty() { self.queued.remove(&key); }
+                }
+            }
+        }
+    }
+
+    /// The claim-order key of the next queued item at (process, step).
+    fn next(&self, process: Process, step: Step) -> Option<&ClaimKey> {
+        self.queued.get(&(process.as_str(), step.as_str())).and_then(|s| s.first())
+    }
+}
+
+impl std::ops::Deref for Items {
+    type Target = BTreeMap<String, QueueItem>;
+    fn deref(&self) -> &Self::Target { &self.all }
+}
 
 pub struct Soul {
     /// The repo's first-commit id. Internal only (the Subtexture Standard,
@@ -37,7 +131,7 @@ pub struct Soul {
     pub graph: GraphName,
     /// What the files say, held in memory. The one lock around every change,
     /// so a claim can never be taken twice.
-    items: Mutex<BTreeMap<String, QueueItem>>,
+    items: Mutex<Items>,
     /// Dropped files already named in the log as unreadable: named once.
     warned: Mutex<HashSet<String>>,
 }
@@ -205,7 +299,7 @@ impl Soul {
         std::fs::create_dir_all(&spool)?;
         let store = Store::new().context("creating the in-memory graph")?;
         let graph = GraphName::NamedNode(NamedNode::new_unchecked(format!("{base}horae/NamedGraph/horae")));
-        let soul = Soul { id, org, name, root, base, loaded: now(), files, spool, tokens, store, graph, items: Mutex::new(BTreeMap::new()), warned: Mutex::new(HashSet::new()) };
+        let soul = Soul { id, org, name, root, base, loaded: now(), files, spool, tokens, store, graph, items: Mutex::new(Items::default()), warned: Mutex::new(HashSet::new()) };
         soul.ingest()?;
         Ok(soul)
     }
@@ -216,7 +310,7 @@ impl Soul {
         format!("{}/{}", self.org, self.name)
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, QueueItem>> {
+    fn lock(&self) -> MutexGuard<'_, Items> {
         self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -251,7 +345,7 @@ impl Soul {
             self.write_graph(item)?;
         }
         let count = loaded.len();
-        *self.lock() = loaded;
+        *self.lock() = Items::from_map(loaded);
         eprintln!("horaed: {} — {count} item(s) from files, {released} claim(s) released, base {}",
             self.root.display(), self.base);
         Ok(())
@@ -262,12 +356,13 @@ impl Soul {
     /// Only ids not held yet; a file that is not a readable request is left
     /// untouched and named once. Returns how many were taken.
     pub fn pickup(&self) -> Result<usize> {
-        let held: HashSet<String> = self.lock().keys().cloned().collect();
         let mut taken = 0;
         for entry in std::fs::read_dir(&self.files)? {
             let path = entry?.path();
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
-            if stem.starts_with('.') || path.extension().and_then(|e| e.to_str()) != Some("json") || held.contains(&stem) {
+            if stem.starts_with('.') || path.extension().and_then(|e| e.to_str()) != Some("json")
+                || self.lock().contains_key(&stem)
+                || self.warned.lock().unwrap_or_else(|p| p.into_inner()).contains(&stem) {
                 continue;
             }
             match self.read_dropped(&path, &stem) {
@@ -355,13 +450,13 @@ impl Soul {
     }
 
     /// File first, then graph, then memory. A finished item's token goes.
-    fn save(&self, items: &mut BTreeMap<String, QueueItem>, item: QueueItem) -> Result<QueueItem> {
+    fn save(&self, items: &mut Items, item: QueueItem) -> Result<QueueItem> {
         self.write_file(&item)?;
         self.write_graph(&item)?;
         if matches!(item.status, Status::Completed | Status::Failed | Status::Cancelled) {
             let _ = std::fs::remove_file(self.tokens.join(&item.id));
         }
-        items.insert(item.id.clone(), item.clone());
+        items.put(item.clone());
         Ok(item)
     }
 
@@ -390,46 +485,40 @@ impl Soul {
         self.lock().get(id).cloned()
     }
 
-    pub fn list(&self) -> Vec<QueueItem> {
-        let mut all: Vec<QueueItem> = self.lock().values().cloned().collect();
-        all.sort_by_key(|i| i.created_date);
-        all
+    /// Every item, oldest first; with `since`, only those changed at or
+    /// after it, oldest change first. Filtered under the lock, so only what
+    /// is answered is copied.
+    pub fn list(&self, since: Option<When>) -> Vec<QueueItem> {
+        let items = self.lock();
+        let mut out: Vec<QueueItem> = match since {
+            None => items.values().cloned().collect(),
+            Some(t) => items.values().filter(|i| i.updated_date >= t).cloned().collect(),
+        };
+        drop(items);
+        if since.is_some() { out.sort_by_key(|i| i.updated_date) } else { out.sort_by_key(|i| i.created_date) }
+        out
     }
 
     pub fn counts(&self) -> BTreeMap<&'static str, usize> {
-        let mut c = BTreeMap::new();
-        for i in self.lock().values() {
-            *c.entry(i.status.as_str()).or_insert(0) += 1;
-        }
-        c
+        self.lock().statuses.clone()
     }
 
     /// For /horae/health: this process's waiting items by step, and when its
     /// last item completed (the moment its picture or clip landed in Pan).
     pub fn work(&self, process: Process) -> (BTreeMap<&'static str, usize>, Option<chrono::DateTime<chrono::FixedOffset>>) {
-        let mut waiting = BTreeMap::new();
-        let mut last = None;
-        for i in self.lock().values().filter(|i| i.process == process) {
-            match i.status {
-                Status::Queued | Status::Running => {
-                    *waiting.entry(i.step.map(|s| s.as_str()).unwrap_or("none")).or_insert(0) += 1;
-                }
-                Status::Completed => last = last.max(Some(i.updated_date)),
-                _ => {}
-            }
-        }
-        (waiting, last)
+        let items = self.lock();
+        let waiting = items.waiting.iter()
+            .filter(|((p, _), _)| *p == process.as_str())
+            .map(|((_, step), n)| (*step, *n))
+            .collect();
+        (waiting, items.last_completed.get(process.as_str()).copied())
     }
 
     /// For /horae/health: when the oldest item actively waiting on Horae
     /// (`render` or `deliver`, queued or running — never a parked `compose`
     /// item) entered the queue.
     pub fn oldest_active_waiting(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-        self.lock().values()
-            .filter(|i| matches!(i.status, Status::Queued | Status::Running)
-                && matches!(i.step, Some(Step::Render | Step::Deliver)))
-            .map(|i| i.created_date)
-            .min()
+        self.lock().active.first().map(|(t, _)| *t)
     }
 
     /// Change an item under the lock. `f` returns Err to refuse the change.
@@ -443,21 +532,14 @@ impl Soul {
 
     /// The (priority, createdDate) of the item `claim` would take next here.
     pub fn next_key(&self, process: Process, step: Step) -> Option<(i64, chrono::DateTime<chrono::FixedOffset>)> {
-        self.lock().values()
-            .filter(|i| i.status == Status::Queued && i.process == process && i.step == Some(step))
-            .map(|i| (i.priority, i.created_date))
-            .min()
+        self.lock().next(process, step).map(|(p, t, _)| (*p, *t))
     }
 
     /// The next queued item of this process at this step: lowest priority
     /// number first, then oldest. Marked running in the same lock.
     pub fn claim(&self, process: Process, step: Step, by: &str) -> Result<Option<QueueItem>> {
         let mut items = self.lock();
-        let next = items.values()
-            .filter(|i| i.status == Status::Queued && i.process == process && i.step == Some(step))
-            .min_by_key(|i| (i.priority, i.created_date))
-            .map(|i| i.id.clone());
-        let Some(id) = next else { return Ok(None) };
+        let Some(id) = items.next(process, step).map(|(_, _, id)| id.clone()) else { return Ok(None) };
         let mut item = items[&id].clone();
         item.moved(Status::Running, Some(step));
         item.claimed_date = Some(now());

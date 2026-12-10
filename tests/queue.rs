@@ -187,3 +187,38 @@ fn a_config_typo_is_an_error() {
     assert!(toml::from_str::<horae::config::Config>("port = 1220\n").is_ok());
     assert!(toml::from_str::<horae::config::Config>("prot = 1220\n").is_err());
 }
+
+#[test]
+fn the_index_agrees_with_the_items_through_every_change() {
+    let dir = temp_soul("index", true);
+    let soul = Soul::open(&dir).unwrap();
+    let a = soul.add(image("a", 2)).unwrap();
+    let b = soul.add(image("b", 1)).unwrap();
+    let c = soul.add(image("c", 1)).unwrap();
+    // b and c share a priority: the older (b) is next.
+    assert_eq!(soul.next_key(Process::Image, Step::Render), Some((1, b.created_date)));
+    let claimed = soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
+    assert_eq!(claimed.id, b.id);
+    soul.update(&c.id, |i| { i.moved(Status::Cancelled, None); Ok(()) }).unwrap();
+    soul.update(&b.id, |i| { i.moved(Status::Queued, Some(Step::Deliver)); Ok(()) }).unwrap();
+    let counts = soul.counts();
+    assert_eq!(counts.get("queued"), Some(&2));
+    assert_eq!(counts.get("cancelled"), Some(&1));
+    assert_eq!(counts.get("running"), None, "a status with no items is not listed");
+    let (waiting, last) = soul.work(Process::Image);
+    assert_eq!(waiting.get("render"), Some(&1));
+    assert_eq!(waiting.get("deliver"), Some(&1));
+    assert!(last.is_none());
+    assert_eq!(soul.oldest_active_waiting(), Some(a.created_date));
+    soul.update(&b.id, |i| { i.moved(Status::Completed, None); Ok(()) }).unwrap();
+    assert!(soul.work(Process::Image).1.is_some(), "a completion is seen");
+    assert_eq!(soul.claim(Process::Image, Step::Render, "image/2").unwrap().unwrap().id, a.id);
+    assert!(soul.claim(Process::Image, Step::Render, "image/3").unwrap().is_none());
+    // A fresh open builds the same answers from the files.
+    drop(soul);
+    let again = Soul::open(&dir).unwrap();
+    assert_eq!(again.counts().get("queued"), Some(&1), "the running claim is released to queued at start");
+    assert_eq!(again.next_key(Process::Image, Step::Render).map(|k| k.0), Some(2));
+    assert_eq!(again.list(None).len(), 3);
+    assert_eq!(again.list(Some(b.created_date)).len(), 3);
+}
