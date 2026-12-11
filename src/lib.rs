@@ -19,7 +19,7 @@ pub mod worker;
 pub const HORAE_TTL: &str = include_str!("../ontology/horae.ttl");
 
 /// The shared base every Subtexture vocabulary subclasses (a copy of
-/// repolex-ai/subtexture/ontology/subtexture.ttl).
+/// subtexture-org/subtexture/ontology/subtexture.ttl).
 pub const SUBTEXTURE_TTL: &str = include_str!("../ontology/subtexture.ttl");
 
 /// The abstract namespace: its names are asked for under their concrete
