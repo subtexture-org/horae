@@ -125,15 +125,20 @@ fn moment_base(item: &QueueItem) -> String {
         .map(String::from).unwrap_or_else(|| item.id.clone())
 }
 
+/// The address without its platform root. An address under the earlier root,
+/// from a job queued before the move, is read the same way.
 fn bracket(iri: &str) -> String {
-    match iri.strip_prefix("https://repolex.ai/") { Some(rest) => rest.to_string(), None => iri.to_string() }
+    match iri.strip_prefix("https://subtexture.org/").or_else(|| iri.strip_prefix("https://repolex.ai/")) {
+        Some(rest) => rest.to_string(),
+        None => iri.to_string(),
+    }
 }
 
 /// The pand id of a picture already stored for this Moment, if any. A lookup
 /// that fails is a bounce: not knowing is a reason to wait, never to send.
 ///
 /// The Moment is asked for under both addresses pand may hold it at: the
-/// global one (`https://repolex.ai/copia/Moment/{id}`) and the store-scoped
+/// global one (`https://subtexture.org/copia/Moment/{id}`) and the store-scoped
 /// one (`{base}copia/Moment/{id}`). Asking for only one could miss a picture
 /// already stored, and it would be sent twice.
 fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, moment: &str, token: Option<&str>, service: &ServiceToken) -> Result<Option<String>, Failure> {
@@ -202,8 +207,8 @@ pub(crate) fn as_caller(token: Option<&str>, service: &ServiceToken, what: &str,
 pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, targets: &[String], token: Option<&str>, service: &ServiceToken) -> Result<Option<String>, Failure> {
     let values: Vec<String> = targets.iter().map(|t| format!("<{t}>")).collect();
     let query = format!(
-        "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://repolex.ai/ontology/git-lex/relatedToId> \
-         <https://repolex.ai/ontology/subtexture/relatedToId> }} VALUES ?target {{ {v} }} \
+        "SELECT DISTINCT ?media WHERE {{ VALUES ?link {{ <{p}relatedToId> <https://subtexture.org/ontology/git-lex/relatedToId> \
+         <https://subtexture.org/ontology/subtexture/relatedToId> }} VALUES ?target {{ {v} }} \
          GRAPH ?g {{ ?media ?link ?target }} }} LIMIT 2",
         p = copia::PAN_NS, v = values.join(" "));
     let url = format!("{}/pan/{}/sparql", cfg.pan_url.trim_end_matches('/'), soul.pan_store());

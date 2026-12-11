@@ -193,7 +193,7 @@ curl -s http://127.0.0.1:1220/horae/whoami -H "Authorization: Bearer $TOKEN"
 ```
 
 ```json
-{ "identity": "subtexture", "caller": "https://repolex.ai/example-squad/alice/soul/Soul/alice", "actor": null }
+{ "identity": "subtexture", "caller": "https://subtexture.org/example-squad/alice/soul/Soul/alice", "actor": null }
 ```
 
 `identity` is `"subtexture"` or `"off"`. `caller` is the token's subject, or
@@ -213,14 +213,14 @@ curl -s http://127.0.0.1:1220/horae/stores
   {
     "org": "example-squad",
     "store": "alice",
-    "base": "https://repolex.ai/example-squad/alice/",
+    "base": "https://subtexture.org/example-squad/alice/",
     "folder": "/home/example/souls/alice",
     "as_of": { "loaded": "2030-01-01T09:00:00-08:00", "items": 15 },
     "graphs": [
       {
-        "graph": "https://repolex.ai/example-squad/alice/horae/NamedGraph/horae",
+        "graph": "https://subtexture.org/example-squad/alice/horae/NamedGraph/horae",
         "kind": "queue",
-        "owner": "https://repolex.ai/example-squad/alice/soul/Soul/alice",
+        "owner": "https://subtexture.org/example-squad/alice/soul/Soul/alice",
         "visibility": "private"
       }
     ]
@@ -228,7 +228,7 @@ curl -s http://127.0.0.1:1220/horae/stores
 ]
 ```
 
-- `base` is the store's address space, `https://repolex.ai/{org}/{store}/`.
+- `base` is the store's address space, `https://subtexture.org/{org}/{store}/`.
 - `folder` is present only when this caller may read the store.
 - `as_of.loaded` is when the store was opened. `as_of.items` is how many items
   it holds now.

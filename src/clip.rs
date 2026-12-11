@@ -333,7 +333,7 @@ fn stamp(item: &QueueItem, mp4: &[u8], finished: &chrono::DateTime<chrono::Fixed
     if let Some(a) = text(p, "startImage") { add(format!("<pan/Image/{}>", still_id(a))); }
     if let Some(set) = text(p, "setId") { add(format!("<pan/VideoSet/{set}>")); }
     for r in &item.related_to_id { add(format!("<{}>", r.trim_start_matches('<').trim_end_matches('>'))); }
-    let mut body = String::from("  <rdf:Description rdf:about=\"\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:pan=\"https://repolex.ai/ontology/pan/\">\n");
+    let mut body = String::from("  <rdf:Description rdf:about=\"\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:pan=\"https://subtexture.org/ontology/pan/\">\n");
     for j in &joins { body.push_str(&format!("    <pan:relatedToId>{}</pan:relatedToId>\n", xml(j))); }
     body.push_str(&format!("    <pan:mediaCreatedDate>{}</pan:mediaCreatedDate>\n", crate::copia::pan_date(finished)));
     body.push_str(&format!("    <pan:renderRequestDate>{}</pan:renderRequestDate>\n", crate::copia::pan_date(&item.created_date)));
@@ -579,7 +579,7 @@ mod tests {
     fn stills_link_by_address() {
         assert_eq!(still_id("abcd1234"), "abcd1234");
         assert_eq!(still_id("<pan/Image/abcd1234>"), "abcd1234");
-        assert_eq!(still_id("https://repolex.ai/example-squad/alice/pan/Image/abcd1234"), "abcd1234");
+        assert_eq!(still_id("https://subtexture.org/example-squad/alice/pan/Image/abcd1234"), "abcd1234");
     }
 
     #[test]

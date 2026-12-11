@@ -21,7 +21,7 @@ path = "src/bin/horae.rs"
 [dependencies]
 # tessera: the identity check and the config/state paths every Subtexture
 # daemon shares.
-tessera = { git = "https://github.com/subtexture-org/tessera", rev = "b3d83914aa6b138a94a6b5d145eaed670c862125" }
+tessera = { git = "https://github.com/subtexture-org/tessera", tag = "v0.2.0" }
 # oxigraph: one in-memory store per soul, rebuilt from .horae/files at start.
 # Same version and features as calamus, so cargo builds one copy.
 oxigraph = { version = "0.5.6", features = ["rdf-12"] }
@@ -47,7 +47,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # store's base, calamus::rewrite, then oxigraph. The index is built once at
 # start from the ontology Turtle, never from data. A query calamus cannot
 # rewrite is refused, never run unrewritten.
-calamus = { git = "https://github.com/subtexture-org/calamus", rev = "3d94fd0cb1497eb7c4122df5b9a45af24f5501ec", features = ["turtle"] }
+calamus = { git = "https://github.com/subtexture-org/calamus", tag = "v0.2.0", features = ["turtle"] }
 
 [dev-dependencies]
 ed25519-dalek = "2"

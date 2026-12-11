@@ -41,7 +41,7 @@ fn the_file_is_the_record_and_the_graph_comes_back_from_it() {
     let soul = Soul::open(&dir).unwrap();
     let item = soul.get(&id).expect("item back from its file");
     assert_eq!(item.status, Status::Queued, "a claim held at a stop is released at start");
-    assert_eq!(soul.base, "https://repolex.ai/example-squad/tester/");
+    assert_eq!(soul.base, "https://subtexture.org/example-squad/tester/");
     let n = soul.store.quads_for_pattern(None, None, None, Some(soul.graph.as_ref())).count();
     assert!(n >= 10, "graph rebuilt from the file, {n} statements");
 }
@@ -65,7 +65,7 @@ fn a_claim_is_taken_once_in_priority_then_age_order() {
 fn no_store_holds_a_subtexture_name() {
     let soul = Soul::open(&temp_soul("nosubtexture", true)).unwrap();
     soul.add(image("x", 1)).unwrap();
-    let ns = "https://repolex.ai/ontology/subtexture/";
+    let ns = "https://subtexture.org/ontology/subtexture/";
     for q in soul.store.iter() {
         let q = q.unwrap();
         assert!(!q.predicate.as_str().starts_with(ns), "stored predicate {}", q.predicate);
@@ -82,7 +82,7 @@ fn a_subtexture_query_finds_horae_items() {
     let soul = Soul::open(&temp_soul("rewrite", true)).unwrap();
     soul.add(image("y", 1)).unwrap();
     let index = horae::query_index().unwrap();
-    let text = "PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>\n\
+    let text = "PREFIX subtexture: <https://subtexture.org/ontology/subtexture/>\n\
         SELECT ?s WHERE { ?s a subtexture:Thing ; subtexture:relatedToId <copia/Moment/abc> }";
     let mut query = spargebra::SparqlParser::new().with_base_iri(&soul.base).unwrap().parse_query(text).unwrap();
     calamus::rewrite(&mut query, &index, &calamus::Options { ontology_graph_prefixes: vec![], ontology_graphs: vec![] }).unwrap();

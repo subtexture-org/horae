@@ -144,7 +144,7 @@ pub struct StoreInfo {
     #[schema(example = "alice")]
     pub store: String,
     /// The store's address space.
-    #[schema(example = "https://repolex.ai/example-squad/alice/")]
+    #[schema(example = "https://subtexture.org/example-squad/alice/")]
     pub base: String,
     /// The soul folder the queue lives in; omitted when the caller may not read the store.
     #[serde(skip_serializing_if = "Option::is_none")]

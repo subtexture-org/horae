@@ -42,8 +42,8 @@ stored queries.
 These four are declared for you:
 
 ```sparql
-PREFIX horae:      <https://repolex.ai/ontology/horae/>
-PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>
+PREFIX horae:      <https://subtexture.org/ontology/horae/>
+PREFIX subtexture: <https://subtexture.org/ontology/subtexture/>
 PREFIX rdf:        <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX xsd:        <http://www.w3.org/2001/XMLSchema#>
 ```
@@ -54,11 +54,11 @@ still counts from the first line of your own text.
 ## Base address
 
 Every query is parsed with the store's base address,
-`https://repolex.ai/{org}/{store}/`. Relative addresses resolve against it:
+`https://subtexture.org/{org}/{store}/`. Relative addresses resolve against it:
 
 | Written | Means |
 |---|---|
-| `<horae/QueueItem/abc12345wxyz>` | `https://repolex.ai/example-squad/alice/horae/QueueItem/abc12345wxyz` |
+| `<horae/QueueItem/abc12345wxyz>` | `https://subtexture.org/example-squad/alice/horae/QueueItem/abc12345wxyz` |
 | `<horae/NamedGraph/horae>` | the store's queue graph |
 | `<soul/Soul/alice>` | the store's owner |
 

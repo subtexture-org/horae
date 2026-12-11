@@ -24,7 +24,7 @@ pub const SUBTEXTURE_TTL: &str = include_str!("../ontology/subtexture.ttl");
 
 /// The abstract namespace: its names are asked for under their concrete
 /// spellings and never stored themselves.
-pub const SUBTEXTURE_NS: &str = "https://repolex.ai/ontology/subtexture/";
+pub const SUBTEXTURE_NS: &str = "https://subtexture.org/ontology/subtexture/";
 
 /// The rewrite index, built once at start from the ontology alone (never
 /// from data). Used only on the public query route and the CLI; Horae's own

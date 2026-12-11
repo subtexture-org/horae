@@ -117,7 +117,7 @@ pub struct Soul {
     pub org: String,
     pub name: String,
     pub root: PathBuf,
-    /// `https://repolex.ai/{squad}/{user}/`.
+    /// `https://subtexture.org/{squad}/{user}/`.
     pub base: String,
     /// When this store was opened and its files read.
     pub loaded: chrono::DateTime<chrono::FixedOffset>,
@@ -289,7 +289,7 @@ impl Soul {
         let (Some(org), Some(name)) = (squad, username) else {
             anyhow::bail!("{}: not served, .lex/repo.yml names no squad and username", root.display());
         };
-        let base = format!("https://repolex.ai/{org}/{name}/");
+        let base = format!("https://subtexture.org/{org}/{name}/");
         let dir = root.join(".horae");
         let files = dir.join("files");
         let spool = dir.join("spool");

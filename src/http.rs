@@ -390,8 +390,8 @@ fn serde_urlencoded_query(body: &str) -> Option<String> {
     serde_urlencoded::from_str::<HashMap<String, String>>(body).ok()?.remove("query")
 }
 
-const PROLOGUE: &str = "PREFIX horae: <https://repolex.ai/ontology/horae/>\n\
-PREFIX subtexture: <https://repolex.ai/ontology/subtexture/>\n\
+const PROLOGUE: &str = "PREFIX horae: <https://subtexture.org/ontology/horae/>\n\
+PREFIX subtexture: <https://subtexture.org/ontology/subtexture/>\n\
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n";
 

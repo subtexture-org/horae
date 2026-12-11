@@ -17,11 +17,11 @@
 use crate::item::{Origin, QueueItem};
 use chrono::{DateTime, FixedOffset};
 
-pub const COPIA_NS: &str = "https://repolex.ai/ontology/copia/";
-pub const PAN_NS: &str = "https://repolex.ai/ontology/pan/";
+pub const COPIA_NS: &str = "https://subtexture.org/ontology/copia/";
+pub const PAN_NS: &str = "https://subtexture.org/ontology/pan/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// Moments' global address space: pand stores a Moment under this full form.
-pub const COPIA_BASE: &str = "https://repolex.ai/copia/";
+pub const COPIA_BASE: &str = "https://subtexture.org/copia/";
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 const XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";

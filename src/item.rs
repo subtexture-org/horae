@@ -9,7 +9,7 @@ use oxigraph::model::{GraphName, Literal, NamedNode, Quad};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-pub const HORAE: &str = "https://repolex.ai/ontology/horae/";
+pub const HORAE: &str = "https://subtexture.org/ontology/horae/";
 
 macro_rules! value_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {

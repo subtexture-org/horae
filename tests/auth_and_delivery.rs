@@ -48,7 +48,7 @@ impl IdentityFixture {
         let signing_key = SigningKey::from_bytes(&[seed_byte; 32]);
         let x_b64 = URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes());
         let kid = std::iter::repeat_n(hex_char, 40).collect::<String>();
-        let subject = format!("https://repolex.ai/{squad}/{user}/soul/Soul/{user}");
+        let subject = format!("https://subtexture.org/{squad}/{user}/soul/Soul/{user}");
         Self { squad, user, kid, subject, signing_key, x_b64 }
     }
 
@@ -212,7 +212,7 @@ async fn permissive_vs_enforced_gates_stores_redaction_and_declarative_sharing()
     let carol_dir = make_soul_dir(
         &root,
         &carol,
-        "visibility: shared\nreadable_by:\n  - https://repolex.ai/alpha\n",
+        "visibility: shared\nreadable_by:\n  - https://subtexture.org/alpha\n",
     );
 
     let souls = Souls::default();

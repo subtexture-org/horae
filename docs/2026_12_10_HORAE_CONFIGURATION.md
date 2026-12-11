@@ -162,15 +162,15 @@ username: alice
 genesis_sha: 0123456789abcdef0123456789abcdef01234567
 visibility: shared
 readable_by:
-  - https://repolex.ai/example-squad
-  - https://repolex.ai/other-squad/bob/soul/Soul/bob
+  - https://subtexture.org/example-squad
+  - https://subtexture.org/other-squad/bob/soul/Soul/bob
 ```
 
 - `visibility` is `private` (the default), `shared` or `public`. An unknown
   word is treated as `private`. It may also sit under an `access:` block.
 - `readable_by` (or `readableBy`) lists who may read when the visibility is
   `shared`: a caller's subject address (the `sub` in their token), or a squad
-  address `https://repolex.ai/{squad}` that admits every caller in that squad.
+  address `https://subtexture.org/{squad}` that admits every caller in that squad.
   A block list, an inline `[a, b]` list, or one value. A relative value is read
   against the store's base address.
 
