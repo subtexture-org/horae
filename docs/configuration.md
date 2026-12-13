@@ -1,0 +1,192 @@
+# Horae configuration
+
+horaed runs with no configuration at all. Every setting has a default.
+
+## Files
+
+| File | Read by | What it holds |
+|---|---|---|
+| `~/.config/subtexture/horae/config.toml` | `horaed`, `horae` | Horae's own settings |
+| `~/.config/subtexture/config.toml` | `horaed`, `horae` | shared `[ports]` and `auth_mode` |
+| `~/.config/subtexture/stores.toml` | `horaed` | store folders to serve |
+| `~/.config/subtexture/identity/jwks.json` | `horaed` | public keys for checking tokens |
+| `~/.config/subtexture/identity/grants.json` | `horaed` | service grants and their scopes |
+| `~/.config/subtexture/identity/owner.json` | `horaed` | the machine's owner |
+
+horaed reads `horae/config.toml` once, at start. Restart it after a change.
+`auth_mode` is read again every few seconds, so a mode change takes hold
+without a restart.
+
+## Folder overrides
+
+The paths above are resolved the same way by every Subtexture daemon:
+
+| Variable | Effect |
+|---|---|
+| `SUBTEXTURE_CONFIG_DIR` | replaces `~/.config/subtexture` |
+| `XDG_CONFIG_HOME` | config folder becomes `$XDG_CONFIG_HOME/subtexture` (when `SUBTEXTURE_CONFIG_DIR` is not set) |
+| `SUBTEXTURE_STATE_DIR` | replaces `~/.local/state/subtexture` |
+| `XDG_STATE_HOME` | state folder becomes `$XDG_STATE_HOME/subtexture` (when `SUBTEXTURE_STATE_DIR` is not set) |
+| `SUBTEXTURE_IDENTITY_DIR` | replaces the `identity/` folder |
+
+If no `identity/` folder exists under the config folder but `~/.lex/identity`
+does, that one is used.
+
+State files:
+
+| File | What |
+|---|---|
+| `~/.local/state/subtexture/run/horaed.pid` | pid file, written by `horae daemon start` and `horae daemon run` |
+| `~/.local/state/subtexture/logs/horaed.log` | log, appended to by `horae daemon start` |
+
+## `horae/config.toml`
+
+All keys are optional and top-level.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `port` | integer | `1220` | The HTTP port. horaed always binds `127.0.0.1`. |
+| `render_url` | string | `"http://127.0.0.1:1215"` | The Iris render gateway. Images go to `{render_url}/render`, clips to `{render_url}/gen/ltx/...`. |
+| `pan_url` | string | `"http://127.0.0.1:7401"` | pand, where finished media is delivered and start images are read from. |
+| `syrinx_url` | string | `"http://127.0.0.1:7405"` | Syrinx. horaed reads `GET {syrinx_url}/squad` to learn more store folders. |
+| `deliver` | boolean | `true` | Deliver finished media to pand. When `false`, no delivery threads run and items wait at step `deliver` with their files in `.horae/spool/`. |
+| `max_attempts` | integer | `3` | Failed attempts before an item stops at `failed`. Bounces do not count. |
+| `image_workers` | integer | `1` | Image render threads. `0` is treated as `1`. |
+| `clip_workers` | integer | `8` | The most clips on the clip servers at once. `0` is treated as `1`. See below. |
+| `clip_timeout_secs` | integer | `600` | Seconds a clip may spend rendering before it is interrupted. Time spent waiting in the server's own queue does not count. A timeout uses one attempt. |
+| `identity` | string | `"subtexture"` | `"subtexture"` checks bearer tokens against `identity/jwks.json`. `"off"` ignores every `Authorization` header. Any other value stops horaed at start. |
+
+**Unknown keys are an error.** A misspelled key, or a file that is not valid
+TOML, stops horaed at start with a message naming the file. It never falls
+back to defaults quietly.
+
+`clip_workers` is a ceiling. The number of clips actually in flight is the
+smaller of `clip_workers` and two per clip server that Iris reports as up
+(`GET {render_url}/gen/ltx`, asked at most every 30 seconds). When Iris does
+not answer, horaed assumes one server.
+
+With `identity = "off"` and `auth_mode = "enforced"`, every store route answers
+401, because no caller can be identified.
+
+Example:
+
+```toml
+port = 1220
+render_url = "http://127.0.0.1:1215"
+pan_url = "http://127.0.0.1:7401"
+deliver = true
+max_attempts = 3
+image_workers = 1
+clip_workers = 8
+clip_timeout_secs = 600
+identity = "subtexture"
+```
+
+## Shared `config.toml`
+
+horaed reads two things from Subtexture's shared `config.toml`.
+
+**`[ports]`** fills in addresses that `horae/config.toml` leaves out:
+
+| `[ports]` key | Fills in |
+|---|---|
+| `horae` | `port` |
+| `iris` | `render_url` as `http://127.0.0.1:{iris}` |
+| `pan` | `pan_url` as `http://127.0.0.1:{pan}` |
+| `syrinx` | `syrinx_url` as `http://127.0.0.1:{syrinx}` |
+
+The order is: `horae/config.toml`, then `[ports]`, then the built-in default.
+A shared `config.toml` that cannot be read or parsed is ignored for ports.
+
+**`auth_mode`** (top-level) sets who may use the store routes:
+
+| Value | Meaning |
+|---|---|
+| `"permissive"` | A request with no token is allowed. A token that is sent must be valid, and may change only its own store. |
+| `"enforced"` | Every read and every change needs a token. |
+
+The environment variable `SUBTEXTURE_AUTH_MODE` wins over the file. With
+neither set, or with no `config.toml`, the mode is `permissive`. A value that
+is not one of the two words, or is not quoted, makes horaed run `enforced`
+until it is fixed. The [HTTP API](http-api.md) has the full
+rules.
+
+```toml
+auth_mode = "permissive"
+
+[ports]
+horae = 1220
+iris = 1215
+pan = 7401
+syrinx = 7405
+```
+
+## `stores.toml`
+
+Lists store folders for horaed to serve. Both forms work:
+
+```toml
+stores = ["~/souls/alice", "/srv/souls/bob"]
+```
+
+```toml
+[[stores]]
+path = "~/souls/alice"
+
+[[stores]]
+folder = "/srv/souls/bob"
+```
+
+A leading `~/` is expanded. A path ending in `.pan` is taken as its parent
+folder. Paths that do not exist are skipped. Other keys in a `[[stores]]`
+table are ignored.
+
+horaed also asks Syrinx (`GET {syrinx_url}/squad`) for store folders: every 5
+seconds until Syrinx first answers, then every minute. It reads the `folder`
+of each entry in the `squad` array. `stores.toml` is read again on the same
+schedule. horaed starts and serves whether or not Syrinx is up.
+
+A folder is served only when its `.lex/repo.yml` has `genesis_sha`, `squad` and
+`username`. Two folders with the same `genesis_sha`, or the same
+`squad`/`username`, are not both served: the second one is refused and logged.
+A store, once opened, stays open until horaed stops.
+
+## Per-store access: `.lex/repo.yml`
+
+Who may read a store's queue in `enforced` mode is set in the store's own
+`.lex/repo.yml`:
+
+```yaml
+squad: example-squad
+username: alice
+genesis_sha: 0123456789abcdef0123456789abcdef01234567
+visibility: shared
+readable_by:
+  - https://subtexture.org/example-squad
+  - https://subtexture.org/other-squad/bob/soul/Soul/bob
+```
+
+- `visibility` is `private` (the default), `shared` or `public`. An unknown
+  word is treated as `private`. It may also sit under an `access:` block.
+- `readable_by` (or `readableBy`) lists who may read when the visibility is
+  `shared`: a caller's subject address (the `sub` in their token), or a squad
+  address `https://subtexture.org/{squad}` that admits every caller in that squad.
+  A block list, an inline `[a, b]` list, or one value. A relative value is read
+  against the store's base address.
+
+These are read when the store is opened, so restart horaed after changing them.
+
+## Command line environment
+
+| Variable | Used by | Default |
+|---|---|---|
+| `HORAED_URL` | `horae status`, `horae sparql`, `horae query` | `http://127.0.0.1:{port}` with `port` from the config |
+| `HORAE_TOKEN` | `horae sparql`, `horae query` | the output of `git lex identity token` |
+| `GITLEXD_URL` | `horae query` | `http://127.0.0.1:7880` |
+
+## Outbound tokens
+
+When horaed calls Iris, pand or Syrinx, it sends a service token from
+`git lex identity token --service horaed`. The token is kept in memory for ten
+minutes and minted again once after a 401. When no grant exists, horaed sends
+no token.

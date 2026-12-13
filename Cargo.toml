@@ -1,0 +1,53 @@
+[package]
+name = "horae"
+version = "0.0.1"
+edition = "2021"
+description = "Horae: the always-on work queue for Subtexture. Pictures and clips, one graph per soul, queue files as the record."
+license = "Apache-2.0"
+repository = "https://github.com/subtexture-org/horae"
+
+[lib]
+name = "horae"
+path = "src/lib.rs"
+
+[[bin]]
+name = "horaed"
+path = "src/bin/horaed.rs"
+
+[[bin]]
+name = "horae"
+path = "src/bin/horae.rs"
+
+[dependencies]
+# tessera: the identity check and the config/state paths every Subtexture
+# daemon shares.
+tessera = { git = "https://github.com/subtexture-org/tessera", tag = "v0.2.0" }
+# oxigraph: one in-memory store per soul, rebuilt from .horae/files at start.
+# Same version and features as calamus, so cargo builds one copy.
+oxigraph = { version = "0.5.6", features = ["rdf-12"] }
+spargebra = "0.4"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+serde_urlencoded = "0.7"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+base64 = "0.22"
+axum = "0.8"
+# Reading a start still's width and height from its header.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The interface spec, served as Swagger: /horae/swagger-ui, /horae/api-docs/openapi.json.
+utoipa = { version = "5", features = ["axum_extras", "chrono"] }
+utoipa-swagger-ui = { version = "9", features = ["axum"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
+# calamus: the shared OWL 2 QL query rewrite, so Horae answers the same
+# query language as the other Subtexture daemons. Per query: parse with the
+# store's base, calamus::rewrite, then oxigraph. The index is built once at
+# start from the ontology Turtle, never from data. A query calamus cannot
+# rewrite is refused, never run unrewritten.
+calamus = { git = "https://github.com/subtexture-org/calamus", tag = "v0.2.0", features = ["turtle"] }
+
+[dev-dependencies]
+ed25519-dalek = "2"
