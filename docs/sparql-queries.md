@@ -9,10 +9,10 @@ Over HTTP (needs read access to the store; see the
 [HTTP API](http-api.md#authentication)):
 
 ```sh
-curl -s -G http://127.0.0.1:1220/horae/example-squad/alice/sparql \
+curl -s -G http://127.0.0.1:7405/horae/example-squad/alice/sparql \
   --data-urlencode 'query=SELECT ?item WHERE { ?item a horae:QueueItem } LIMIT 5'
 
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/sparql \
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/sparql \
   -H "Content-Type: application/sparql-query" --data-binary @query.rq
 ```
 

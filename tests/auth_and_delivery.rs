@@ -657,21 +657,23 @@ async fn config_ports_stores_registry_and_daemon_status_cli() {
 
     // 1. Defaults with no config files.
     let d = horae::config::load_for_paths(&paths).unwrap();
-    assert_eq!(d.port, 1220);
-    assert_eq!(d.render_url, "http://127.0.0.1:1215");
-    assert_eq!(d.pan_url, "http://127.0.0.1:7401");
-    assert_eq!(d.syrinx_url, "http://127.0.0.1:7405");
+    assert_eq!(d.port, 7405);
+    assert_eq!(d.render_url, "http://127.0.0.1:7406");
+    assert_eq!(d.pan_url, "http://127.0.0.1:7403");
+    assert_eq!(d.syrinx_url, "http://127.0.0.1:7400");
+    assert_eq!(horae::config::gitlexd_url_for_paths(&paths), "http://127.0.0.1:7401");
 
     // 2. Shared [ports] in global config.toml populate unset Horae endpoints.
     std::fs::write(
         paths.global_config_file(),
-        "auth_mode = \"permissive\"\n\n[ports]\nhorae = 2220\niris = 2215\npan = 8401\nsyrinx = 8405\n",
+        "auth_mode = \"permissive\"\n\n[ports]\nhorae = 2220\niris = 2215\npan = 8401\nsyrinx = 8405\ngit-lex = 8402\n",
     ).unwrap();
     let g = horae::config::load_for_paths(&paths).unwrap();
     assert_eq!(g.port, 2220);
     assert_eq!(g.render_url, "http://127.0.0.1:2215");
     assert_eq!(g.pan_url, "http://127.0.0.1:8401");
     assert_eq!(g.syrinx_url, "http://127.0.0.1:8405");
+    assert_eq!(horae::config::gitlexd_url_for_paths(&paths), "http://127.0.0.1:8402");
 
     // 3. Explicit horae/config.toml overrides global [ports], while unknown keys still error.
     std::fs::create_dir_all(paths.subtexture_app_config_dir("horae")).unwrap();
