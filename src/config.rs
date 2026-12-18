@@ -41,16 +41,16 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            port: 1220,
-            render_url: "http://127.0.0.1:1215".into(),
-            pan_url: "http://127.0.0.1:7401".into(),
+            port: 7405,
+            render_url: "http://127.0.0.1:7406".into(),
+            pan_url: "http://127.0.0.1:7403".into(),
             deliver: true,
             max_attempts: 3,
             image_workers: 1,
             clip_workers: 8,
             clip_timeout_secs: 600,
             identity: "subtexture".into(),
-            syrinx_url: "http://127.0.0.1:7405".into(),
+            syrinx_url: "http://127.0.0.1:7400".into(),
         }
     }
 }
@@ -76,6 +76,7 @@ struct GlobalPorts {
     iris: Option<u16>,
     pan: Option<u16>,
     syrinx: Option<u16>,
+    gitlex: Option<u16>,
 }
 
 fn read_global_ports(global_file: &Path) -> GlobalPorts {
@@ -96,6 +97,7 @@ fn read_global_ports(global_file: &Path) -> GlobalPorts {
         iris: port_of("iris"),
         pan: port_of("pan"),
         syrinx: port_of("syrinx"),
+        gitlex: port_of("gitlex").or_else(|| port_of("git-lex")),
     }
 }
 
@@ -131,6 +133,16 @@ pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config
         syrinx_url: own.syrinx_url.or_else(|| ports.syrinx.map(local)).unwrap_or(defaults.syrinx_url),
     })
 }
+
+/// gitlexd's address for `horae query`: `[ports] gitlex` (or `git-lex`) in
+/// the shared `config.toml`, else the built-in default.
+pub fn gitlexd_url_for_paths(paths: &tessera::SubtexturePaths) -> String {
+    let port = read_global_ports(&paths.global_config_file()).gitlex.unwrap_or(GITLEXD_PORT);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// gitlexd's built-in port.
+pub const GITLEXD_PORT: u16 = 7401;
 
 /// The config file, shared `[ports]` defaults, or every built-in default when
 /// neither file is present.

@@ -1,6 +1,6 @@
 # Horae HTTP API
 
-horaed listens on `http://127.0.0.1:1220` (see
+horaed listens on `http://127.0.0.1:7405` (see
 [configuration](configuration.md) to change the port). It
 binds the loopback address only.
 
@@ -99,7 +99,7 @@ The daemon's state. Answered from memory, so it never waits on a render
 server.
 
 ```sh
-curl -s http://127.0.0.1:1220/horae/health
+curl -s http://127.0.0.1:7405/horae/health
 ```
 
 ```json
@@ -107,7 +107,7 @@ curl -s http://127.0.0.1:1220/horae/health
   "ok": true,
   "service": "horaed",
   "version": "0.0.1",
-  "port": 1220,
+  "port": 7405,
   "started": "2030-01-01T09:00:00-08:00",
   "startedAt": "2030-01-01T09:00:00-08:00",
   "authMode": "permissive",
@@ -189,7 +189,7 @@ starts. `queuedByStep` may show `"none"` for an item with no step.
 Who horaed takes the caller to be.
 
 ```sh
-curl -s http://127.0.0.1:1220/horae/whoami -H "Authorization: Bearer $TOKEN"
+curl -s http://127.0.0.1:7405/horae/whoami -H "Authorization: Bearer $TOKEN"
 ```
 
 ```json
@@ -205,7 +205,7 @@ token is a service token.
 Every store this horaed serves.
 
 ```sh
-curl -s http://127.0.0.1:1220/horae/stores
+curl -s http://127.0.0.1:7405/horae/stores
 ```
 
 ```json
@@ -333,7 +333,7 @@ subject and `payload.requestedThrough` to its actor, if any.
 ### Example
 
 ```sh
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/queue \
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/queue \
   -H "Content-Type: application/json" \
   -d '{"process": "image", "title": "lighthouse",
        "payload": {"prompt": "a lighthouse at dusk, wide shot", "imageCount": 2, "setId": "my-set"}}'
@@ -360,7 +360,7 @@ curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/queue \
 A clip:
 
 ```sh
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/queue \
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/queue \
   -H "Content-Type: application/json" \
   -d '{"process": "clip", "payload": {"prompt": "The camera slowly pushes in.",
        "startImage": "<pan/Image/abcd1234>", "seed": 7, "setId": "my-film"}}'
@@ -389,7 +389,7 @@ With `?since=<RFC 3339>`, only items whose `updatedDate` is at or after that
 moment, oldest change first. Encode a `+` in the offset as `%2B`, or use `Z`.
 
 ```sh
-curl -s "http://127.0.0.1:1220/horae/example-squad/alice/queue?since=2030-01-01T17:00:00Z"
+curl -s "http://127.0.0.1:7405/horae/example-squad/alice/queue?since=2030-01-01T17:00:00Z"
 ```
 
 **200**:
@@ -415,7 +415,7 @@ To poll for changes, pass the last answer's `snapshot` back as `since`.
 One item. Needs **read**.
 
 ```sh
-curl -s http://127.0.0.1:1220/horae/example-squad/alice/queue/abc12345wxyz
+curl -s http://127.0.0.1:7405/horae/example-squad/alice/queue/abc12345wxyz
 ```
 
 **200**, the item. **404** `{"error": "no queue item abc12345wxyz"}` for an
@@ -427,7 +427,7 @@ Cancel an item. Needs **write**. Only a `queued` item can be cancelled. Its
 step is kept. No body.
 
 ```sh
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/queue/abc12345wxyz/cancel
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/queue/abc12345wxyz/cancel
 ```
 
 **200**, the item with `"status": "cancelled"`.
@@ -453,7 +453,7 @@ Read-only SPARQL over the store's queue graph. Needs **read**.
 `DESCRIBE` answer `application/n-triples`.
 
 ```sh
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/sparql \
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/sparql \
   -H "Content-Type: application/sparql-query" \
   --data 'SELECT ?status (COUNT(?i) AS ?n) WHERE { ?i horae:status ?status } GROUP BY ?status'
 ```
@@ -524,7 +524,7 @@ Any other field is refused.
 `import`, `nocturne` become `import`; everything else becomes `direct`.
 
 ```sh
-curl -s -X POST http://127.0.0.1:1220/horae/example-squad/alice/enqueue \
+curl -s -X POST http://127.0.0.1:7405/horae/example-squad/alice/enqueue \
   -H "Content-Type: application/json" \
   -d '{"origin": "direct-prompt", "mode": "render_see",
        "prompt": "a lighthouse at dusk, wide shot", "set-id": "my-set"}'

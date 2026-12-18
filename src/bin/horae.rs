@@ -214,12 +214,12 @@ fn authed(r: reqwest::blocking::RequestBuilder, token: &Option<String>) -> reqwe
 }
 
 fn horaed_url() -> String {
-    let port = horae::config::load().map(|c| c.port).unwrap_or(1220);
+    let port = horae::config::load().map(|c| c.port).unwrap_or_else(|_| horae::config::Config::default().port);
     std::env::var("HORAED_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"))
 }
 
 fn gitlexd_url() -> String {
-    std::env::var("GITLEXD_URL").unwrap_or_else(|_| "http://127.0.0.1:7880".into())
+    std::env::var("GITLEXD_URL").unwrap_or_else(|_| horae::config::gitlexd_url_for_paths(&horae::paths()))
 }
 
 /// SPARQL text, not an id: an id is one word.

@@ -45,10 +45,10 @@ All keys are optional and top-level.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `port` | integer | `1220` | The HTTP port. horaed always binds `127.0.0.1`. |
-| `render_url` | string | `"http://127.0.0.1:1215"` | The Iris render gateway. Images go to `{render_url}/render`, clips to `{render_url}/gen/ltx/...`. |
-| `pan_url` | string | `"http://127.0.0.1:7401"` | pand, where finished media is delivered and start images are read from. |
-| `syrinx_url` | string | `"http://127.0.0.1:7405"` | Syrinx. horaed reads `GET {syrinx_url}/squad` to learn more store folders. |
+| `port` | integer | `7405` | The HTTP port. horaed always binds `127.0.0.1`. |
+| `render_url` | string | `"http://127.0.0.1:7406"` | The Iris render gateway. Images go to `{render_url}/render`, clips to `{render_url}/gen/ltx/...`. |
+| `pan_url` | string | `"http://127.0.0.1:7403"` | pand, where finished media is delivered and start images are read from. |
+| `syrinx_url` | string | `"http://127.0.0.1:7400"` | Syrinx. horaed reads `GET {syrinx_url}/squad` to learn more store folders. |
 | `deliver` | boolean | `true` | Deliver finished media to pand. When `false`, no delivery threads run and items wait at step `deliver` with their files in `.horae/spool/`. |
 | `max_attempts` | integer | `3` | Failed attempts before an item stops at `failed`. Bounces do not count. |
 | `image_workers` | integer | `1` | Image render threads. `0` is treated as `1`. |
@@ -71,9 +71,9 @@ With `identity = "off"` and `auth_mode = "enforced"`, every store route answers
 Example:
 
 ```toml
-port = 1220
-render_url = "http://127.0.0.1:1215"
-pan_url = "http://127.0.0.1:7401"
+port = 7405
+render_url = "http://127.0.0.1:7406"
+pan_url = "http://127.0.0.1:7403"
 deliver = true
 max_attempts = 3
 image_workers = 1
@@ -94,6 +94,7 @@ horaed reads two things from Subtexture's shared `config.toml`.
 | `iris` | `render_url` as `http://127.0.0.1:{iris}` |
 | `pan` | `pan_url` as `http://127.0.0.1:{pan}` |
 | `syrinx` | `syrinx_url` as `http://127.0.0.1:{syrinx}` |
+| `gitlex` (or `git-lex`) | the gitlexd address `horae query` uses |
 
 The order is: `horae/config.toml`, then `[ports]`, then the built-in default.
 A shared `config.toml` that cannot be read or parsed is ignored for ports.
@@ -115,10 +116,11 @@ rules.
 auth_mode = "permissive"
 
 [ports]
-horae = 1220
-iris = 1215
-pan = 7401
-syrinx = 7405
+horae = 7405
+iris = 7406
+pan = 7403
+syrinx = 7400
+gitlex = 7401
 ```
 
 ## `stores.toml`
@@ -182,7 +184,7 @@ These are read when the store is opened, so restart horaed after changing them.
 |---|---|---|
 | `HORAED_URL` | `horae status`, `horae sparql`, `horae query` | `http://127.0.0.1:{port}` with `port` from the config |
 | `HORAE_TOKEN` | `horae sparql`, `horae query` | the output of `git lex identity token` |
-| `GITLEXD_URL` | `horae query` | `http://127.0.0.1:7880` |
+| `GITLEXD_URL` | `horae query` | `http://127.0.0.1:{gitlex}` from `[ports]`, else `http://127.0.0.1:7401` |
 
 ## Outbound tokens
 

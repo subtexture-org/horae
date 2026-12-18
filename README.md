@@ -4,7 +4,7 @@ Horae is a work-queue daemon for Subtexture. It keeps one queue of image and
 clip render jobs per store, hands each job to a render server, delivers the
 result, and keeps a record of every job.
 
-- `horaed` is the daemon. It listens on `127.0.0.1:1220`.
+- `horaed` is the daemon. It listens on `127.0.0.1:7405`.
 - `horae` is the command line. It starts and stops the daemon and runs
   SPARQL against your queue.
 
