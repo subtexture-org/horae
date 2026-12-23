@@ -3,9 +3,11 @@
 //! descriptions.
 //!
 //! The Moment (`rdf:about` its full IRI): `copia:origin`, `copia:chevronString`.
-//! The image (`rdf:about=""`, which pand resolves to the media object): exactly
-//! the three fields pand accepts from a producer — `pan:relatedToId` (one per
-//! join, the Moment first), `pan:mediaCreatedDate`, `pan:renderRequestDate`.
+//! The image (`rdf:about=""`, which pand resolves to the media object):
+//! `pan:relatedToId` (one per join, the Moment first), `pan:mediaCreatedDate`,
+//! `pan:renderRequestDate`, and `pan:punctumSteered` (an `xsd:boolean`, true
+//! only when the render's settings switch the Punctum Steer script on). pand
+//! drops any pan field it does not accept from a producer.
 //!
 //! Left out on purpose: every render setting. The renderer already wrote them
 //! into the same file's `parameters` chunk, and a second copy could disagree.
@@ -85,6 +87,16 @@ pub fn pan_date(d: &DateTime<FixedOffset>) -> String {
     d.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
+const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
+
+/// Whether the render ran with the Punctum Steer script switched on: its
+/// first argument in the settings' `alwayson_scripts` is `true`. Every other
+/// render, with or without the script, is stamped `false`.
+fn punctum_steered(item: &QueueItem) -> bool {
+    item.payload.pointer("/settings/alwayson_scripts/Punctum Steer/args/0")
+        .and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 /// The two descriptions for one picture of `item`, as root-level RDF/XML.
 pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffset>) -> String {
     let mut lines = vec![format!(
@@ -118,6 +130,9 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     for j in &joins { lines.push(literal("pan:relatedToId", j)); }
     lines.push(literal("pan:mediaCreatedDate", &pan_date(media_created)));
     lines.push(literal("pan:renderRequestDate", &pan_date(&item.created_date)));
+    lines.push(format!(
+        "    <pan:punctumSteered rdf:datatype=\"{XSD_BOOLEAN}\">{}</pan:punctumSteered>",
+        punctum_steered(item)));
     lines.push("  </rdf:Description>".into());
     lines.join("\n")
 }
@@ -185,5 +200,43 @@ mod tests {
     fn crc_matches_the_png_reference() {
         // IEND's CRC is fixed: AE 42 60 82.
         assert_eq!(super::crc32(b"IEND"), 0xAE42_6082);
+    }
+
+    fn item(payload: serde_json::Value) -> crate::item::QueueItem {
+        let now = chrono::Utc::now().fixed_offset();
+        crate::item::QueueItem {
+            id: "x".into(), title: None, description: None, created_date: now, updated_date: now,
+            related_to_id: vec![], process: crate::item::Process::Image, origin: crate::item::Origin::Import,
+            status: crate::item::Status::Queued, step: None, priority: 1,
+            claimed_date: None, claimed_by: None, attempts: 0, last_error: None, payload,
+        }
+    }
+
+    fn steered(payload: serde_json::Value) -> String {
+        let xmp = super::build(&item(payload), "m", &chrono::Utc::now().fixed_offset());
+        let line = xmp.lines().find(|l| l.contains("pan:punctumSteered")).expect("stamped").trim().to_string();
+        assert!(line.contains("XMLSchema#boolean"), "typed: {line}");
+        line
+    }
+
+    #[test]
+    fn steered_when_the_script_is_switched_on() {
+        let on = serde_json::json!({"prompt": "p", "settings": {"alwayson_scripts":
+            {"Punctum Steer": {"args": [true, "judge", 0.5]}}}});
+        assert!(steered(on).contains(">true<"));
+    }
+
+    #[test]
+    fn not_steered_otherwise() {
+        for p in [
+            serde_json::json!({"prompt": "p"}),
+            serde_json::json!({"prompt": "p", "settings": {"steps": 20}}),
+            serde_json::json!({"prompt": "p", "settings": {"alwayson_scripts": {"Other": {"args": [true]}}}}),
+            serde_json::json!({"prompt": "p", "settings": {"alwayson_scripts": {"Punctum Steer": {"args": [false]}}}}),
+            serde_json::json!({"prompt": "p", "settings": {"alwayson_scripts": {"Punctum Steer": {"args": ["true"]}}}}),
+            serde_json::json!({"prompt": "p", "settings": {"alwayson_scripts": {"Punctum Steer": {}}}}),
+        ] {
+            assert!(steered(p).contains(">false<"));
+        }
     }
 }
