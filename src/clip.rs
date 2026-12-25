@@ -422,7 +422,7 @@ fn deliver_pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Sou
                     Ok(Some(found)) => { eprintln!("horaed: {} clip already in pand as {found}, sending nothing", item.id); Ok((found, None)) }
                     Ok(None) => match std::fs::read(&path) {
                         Err(e) => Err(Failure::Refused(format!("spool file {path}: {e}"))),
-                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", token.as_deref(), service),
+                        Ok(mp4) => deliver_bytes(cfg, http, soul, stamp(&item, &mp4, &finished), "video/mp4", true, token.as_deref(), service),
                     },
                 };
                 // pand reads no request record from an MP4 and refuses

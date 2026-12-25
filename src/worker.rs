@@ -150,6 +150,16 @@ fn find_in_pan(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, mome
 /// with horaed's own service token, refreshing once on 401 before falling back
 /// to no token. When an explicit caller token was refused, the refusal reason
 /// is returned beside the answer so the item can record it.
+/// Whether a token's `exp` claim has passed. Read without verifying: it only
+/// decides whether the token is worth sending; pand still checks it.
+fn token_expired(token: &str) -> bool {
+    let Some(claims) = token.split('.').nth(1) else { return false };
+    let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims) else { return false };
+    let Some(exp) = serde_json::from_slice::<serde_json::Value>(&raw).ok().and_then(|c| c.get("exp").and_then(|v| v.as_u64())) else { return false };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    exp <= now
+}
+
 pub(crate) fn send_to_pan(
     token: Option<&str>,
     service: &ServiceToken,
@@ -161,6 +171,15 @@ pub(crate) fn send_to_pan(
         match t { Some(t) => req.bearer_auth(t), None => req }.send().map_err(classify)
     };
     let mut refused = None;
+    // A caller token that has already run out (it was saved when the item was
+    // queued) is not sent: pand would only refuse it.
+    let token = match token {
+        Some(ct) if token_expired(ct) => {
+            refused = Some("the caller's token had expired before delivery".to_string());
+            None
+        }
+        t => t,
+    };
     if let Some(ct) = token {
         let resp = send(Some(ct))?;
         if resp.status().as_u16() != 401 {
@@ -227,24 +246,28 @@ pub(crate) fn find_linked(cfg: &Config, http: &reqwest::blocking::Client, soul: 
 }
 
 fn deliver(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, png: Vec<u8>, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
-    deliver_bytes(cfg, http, soul, png, "image/png", token, service)
+    deliver_bytes(cfg, http, soul, png, "image/png", true, token, service)
 }
 
 /// Hand pand one finished file; its receipt id, in short form, and whether
 /// the caller's token was refused (expired).
-/// With the caller's token, pand records the caller as the writer; an expired
-/// caller token (401) is recorded and retried with horaed's service token
-/// before falling back to no token.
-pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
+/// With the caller's token, pand records the caller as the writer; a caller
+/// token that has expired or is refused (401) is recorded, and the file goes
+/// with horaed's service token, then with no token. `stamped`: the file
+/// carries its own copia block, so pand should read statements from it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver_bytes(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, bytes: Vec<u8>, kind: &str, stamped: bool, token: Option<&str>, service: &ServiceToken) -> Result<(String, Option<String>), Failure> {
     let url = format!("{}/pan/{}/media", cfg.pan_url.trim_end_matches('/'), soul.pan_store());
     let (resp, refused) = send_to_pan(token, service, "deliver", || {
         http.post(&url).timeout(DELIVER_TIMEOUT).header("Content-Type", kind).body(bytes.clone())
     })?;
     let json: serde_json::Value = check(resp, "deliver")?.json().map_err(|e| Failure::Bounce(format!("pand reply unreadable: {e}")))?;
-    let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
-    if json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
-        eprintln!("horaed: pand stored {id} but read nothing from its XMP: the copia block did not land");
+    // Only a stamped render carries a copia block inside the file; anything
+    // else (a clip, an import) gets its block afterwards or not at all.
+    if stamped && json.get("statements").and_then(|v| v.as_u64()) == Some(0) {
+        eprintln!("horaed: pand stored {} but read nothing from its XMP: the copia block did not land", json["id"]);
     }
+    let id = json.get("id").and_then(|v| v.as_str()).ok_or_else(|| Failure::Bounce(format!("pand receipt has no id: {json}")))?;
     let short = id.trim_start_matches('<').trim_end_matches('>');
     let class = if kind.starts_with("video/") { "Video" } else { "Image" };
     Ok((if short.contains('/') { short.to_string() } else { format!("pan/{class}/{short}") }, refused))
@@ -274,7 +297,7 @@ fn deliver_one(cfg: &Config, http: &reqwest::blocking::Client, soul: &Soul, item
     let (id, refused) = match item.payload.pointer(&key).and_then(|v| v.as_str()) {
         Some(id) => (id.to_string(), None),
         None => {
-            let got = deliver_bytes(cfg, http, soul, bytes, kind, token, service)?;
+            let got = deliver_bytes(cfg, http, soul, bytes, kind, false, token, service)?;
             let (m, id) = (s.moment.clone(), got.0.clone());
             soul.update(&item.id, |i| { i.payload["delivered"][m] = id.into(); Ok(()) })
                 .map_err(|e| Failure::Bounce(format!("delivered as {} but not recorded: {e}", got.0)))?;
@@ -446,5 +469,32 @@ pub fn spawn_with_token(cfg: Config, souls: Souls, service: ServiceToken) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::token_expired;
+    use base64::Engine;
+
+    fn token(claims: &str) -> String {
+        let e = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        format!("{}.{}.sig", e(r#"{"alg":"EdDSA"}"#), e(claims))
+    }
+
+    #[test]
+    fn past_exp_is_expired() {
+        assert!(token_expired(&token(r#"{"exp":1}"#)));
+    }
+
+    #[test]
+    fn future_exp_is_not_expired() {
+        assert!(!token_expired(&token(r#"{"exp":99999999999}"#)));
+    }
+
+    #[test]
+    fn unreadable_token_is_sent_anyway() {
+        assert!(!token_expired("not-a-token"));
+        assert!(!token_expired(&token(r#"{"sub":"alice"}"#)));
     }
 }
