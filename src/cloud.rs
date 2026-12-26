@@ -16,22 +16,6 @@ const CLOUD_TIMEOUT: Duration = Duration::from_secs(600);
 /// Wait between polls of a running task.
 const POLL: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most pixels asked of a cloud model: the size known to work. A larger
-/// request keeps its shape and is scaled down to fit.
-const MAX_PIXELS: u64 = 1024 * 1024;
-
-/// The size sent for a requested width and height: as asked when it fits
-/// MAX_PIXELS, else scaled down to fit with the same shape, each side a
-/// multiple of 16.
-pub(crate) fn cloud_size(w: u64, h: u64) -> (u64, u64) {
-    if w * h <= MAX_PIXELS {
-        return (w, h);
-    }
-    let scale = (MAX_PIXELS as f64 / (w * h) as f64).sqrt();
-    // The small nudge keeps an exact fit (1328 to 1024) from rounding down.
-    let fit = |side: u64| (((side as f64 * scale + 1e-6) / 16.0).floor() as u64).max(1) * 16;
-    (fit(w), fit(h))
-}
 
 /// Render one item with a cloud model; the pictures' bytes, PNG, JPEG or WebP.
 pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, kind: &str, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
@@ -52,12 +36,10 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
         parameters["negative_prompt"] = neg.into();
     }
     let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
+    // Sent as asked; a size the model refuses comes back as a failed task
+    // naming why.
     if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
-        let (sw, sh) = cloud_size(w, h);
-        if (sw, sh) != (w, h) {
-            eprintln!("horaed: {model}: {w}x{h} is over the cloud size limit; sending {sw}x{sh}, the same shape");
-        }
-        parameters["size"] = format!("{sw}*{sh}").into();
+        parameters["size"] = format!("{w}*{h}").into();
     }
     // sdapi's -1 means "pick one"; Qwen Cloud picks one when seed is absent.
     if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
@@ -145,7 +127,7 @@ mod tests {
         assert_eq!(b["input"]["messages"][0]["content"][0]["text"], "a lighthouse at dusk");
         assert_eq!(b["parameters"]["negative_prompt"], "blur");
         assert_eq!(b["parameters"]["n"], 2);
-        assert_eq!(b["parameters"]["size"], "1024*1024");
+        assert_eq!(b["parameters"]["size"], "1328*1328");
         assert_eq!(b["parameters"]["seed"], 7);
     }
 
@@ -155,18 +137,6 @@ mod tests {
         let b = qwencloud_body(&payload, "qwen-image").ok().unwrap();
         assert_eq!(b["parameters"], serde_json::json!({ "n": 1 }));
         assert!(b["parameters"].get("negative_prompt").is_none());
-    }
-
-    #[test]
-    fn large_sizes_keep_their_shape_and_fit_the_limit() {
-        assert_eq!(cloud_size(1024, 1024), (1024, 1024));
-        assert_eq!(cloud_size(1856, 1856), (1024, 1024));
-        assert_eq!(cloud_size(1328, 1328), (1024, 1024));
-        for (w, h) in [(1664, 2048), (2048, 1664)] {
-            let (sw, sh) = cloud_size(w, h);
-            assert!(sw * sh <= MAX_PIXELS && sw % 16 == 0 && sh % 16 == 0, "{sw}x{sh}");
-            assert_eq!(sw > sh, w > h);
-        }
     }
 
     #[test]

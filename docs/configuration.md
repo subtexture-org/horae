@@ -90,9 +90,8 @@ identity = "subtexture"
 
 A cloud render goes through Iris to Arke, which adds the API key: horaed
 submits `{render_url}/gen/{kind}/pick/...`, polls the task, and downloads the
-result links itself. The only kind horaed speaks today is `qwencloud`. A cloud render may take up to 10 minutes. A size over 1024×1024 pixels is scaled down to
-fit, keeping its shape (each side a multiple of 16); horaed logs the size it
-sent.
+result links itself. The only kind horaed speaks today is `qwencloud`. A cloud render may take up to 10 minutes. Sizes are sent as asked; a size or count a model
+refuses comes back as a failed task naming the reason.
 
 ## Shared `config.toml`
 
