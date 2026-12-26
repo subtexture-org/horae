@@ -378,11 +378,17 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
             Ok(Some(item)) => {
                 let began = std::time::Instant::now();
                 let token = soul.token(&item.id);
-                let rendered = match (item.model(), cfg.cloud_models.get(item.model())) {
-                    (_, Some(kind)) => crate::cloud::render(cfg, http, &item.payload, item.model(), kind, service)
-                        .map(|pics| (pics, Some(item.model().to_string()))),
-                    (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &item.payload, token.as_deref(), service),
-                    (other, None) => Err(Failure::Refused(format!("model {other:?} is not configured on this horaed"))),
+                // The aspect becomes this model's size now, so a size changed
+                // in the config applies to work already waiting.
+                let mut payload = item.payload.clone();
+                let rendered = match crate::sizes::apply(&cfg.sizes, item.model(), &mut payload) {
+                    Err(why) => Err(Failure::Refused(why)),
+                    Ok(()) => match (item.model(), cfg.cloud_models.get(item.model())) {
+                        (_, Some(kind)) => crate::cloud::render(cfg, http, &payload, item.model(), kind, service)
+                            .map(|pics| (pics, Some(item.model().to_string()))),
+                        (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &payload, token.as_deref(), service),
+                        (other, None) => Err(Failure::Refused(format!("model {other:?} is not configured on this horaed"))),
+                    },
                 };
                 if rendered.is_ok() { crate::status::rendered(Process::Image, began.elapsed().as_millis() as u64); }
                 match &rendered {

@@ -26,6 +26,10 @@ pub struct Config {
     /// Arke kind that serves it (`"qwen-image" = "qwencloud"`). Empty: only
     /// krea2 is accepted.
     pub cloud_models: std::collections::BTreeMap<String, String>,
+    /// The size each model renders at for each aspect a caller may name:
+    /// `[sizes."<model>"]` with `square = "1856x1856"` and so on (a ratio like
+    /// `"4:5"` for gemini models). See src/sizes.rs.
+    pub sizes: crate::sizes::Sizes,
     /// How many cloud renders run at once. They have their own workers, so a
     /// cloud render never waits behind the krea2 queue.
     pub cloud_image_workers: usize,
@@ -66,6 +70,7 @@ impl Default for Config {
             max_attempts: 3,
             image_workers: 1,
             cloud_models: Default::default(),
+            sizes: Default::default(),
             cloud_image_workers: 2,
             clip_workers: 8,
             clip_timeout_secs: 600,
@@ -85,6 +90,7 @@ struct OwnConfig {
     max_attempts: Option<u32>,
     image_workers: Option<usize>,
     cloud_models: Option<std::collections::BTreeMap<String, String>>,
+    sizes: Option<crate::sizes::Sizes>,
     cloud_image_workers: Option<usize>,
     clip_workers: Option<usize>,
     clip_timeout_secs: Option<u64>,
@@ -142,7 +148,7 @@ pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config
     let ports = read_global_ports(&paths.global_config_file());
     let defaults = Config::default();
     let local = |p: u16| format!("http://127.0.0.1:{p}");
-    Ok(Config {
+    let cfg = Config {
         port: own.port.or(ports.horae).unwrap_or(defaults.port),
         render_url: own.render_url.or_else(|| ports.iris.map(local)).unwrap_or(defaults.render_url),
         pan_url: own.pan_url.or_else(|| ports.pan.map(local)).unwrap_or(defaults.pan_url),
@@ -150,12 +156,15 @@ pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config
         max_attempts: own.max_attempts.unwrap_or(defaults.max_attempts),
         image_workers: own.image_workers.unwrap_or(defaults.image_workers),
         cloud_models: own.cloud_models.unwrap_or(defaults.cloud_models),
+        sizes: own.sizes.unwrap_or(defaults.sizes),
         cloud_image_workers: own.cloud_image_workers.unwrap_or(defaults.cloud_image_workers),
         clip_workers: own.clip_workers.unwrap_or(defaults.clip_workers),
         clip_timeout_secs: own.clip_timeout_secs.unwrap_or(defaults.clip_timeout_secs),
         identity: own.identity.unwrap_or(defaults.identity),
         syrinx_url: own.syrinx_url.or_else(|| ports.syrinx.map(local)).unwrap_or(defaults.syrinx_url),
-    })
+    };
+    crate::sizes::validate(&cfg.sizes, &cfg.cloud_models).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+    Ok(cfg)
 }
 
 /// gitlexd's address for `horae query`: `[ports] gitlex` (or `git-lex`) in

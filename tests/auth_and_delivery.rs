@@ -227,6 +227,7 @@ async fn permissive_vs_enforced_gates_stores_redaction_and_declarative_sharing()
         started: now(),
         port: 1220,
         cloud_models: Default::default(),
+        sizes: Default::default(),
     });
     let (base, _) = spawn_server(router(app)).await;
     let client = reqwest::Client::new();
@@ -447,6 +448,7 @@ async fn oldest_waiting_secs_excludes_parked_compose_items() {
         started: now(),
         port: 1220,
         cloud_models: Default::default(),
+        sizes: Default::default(),
     });
     let (base, _) = spawn_server(router(app)).await;
     let client = reqwest::Client::new();
@@ -710,6 +712,7 @@ async fn config_ports_stores_registry_and_daemon_status_cli() {
         started: now(),
         port: 2220,
         cloud_models: Default::default(),
+        sizes: Default::default(),
     });
     let (live_url, _) = spawn_server(router(app)).await;
     let bin = env!("CARGO_BIN_EXE_horae");

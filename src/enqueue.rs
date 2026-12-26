@@ -67,6 +67,9 @@ pub struct Body {
     /// The image model: krea2 when left out, else one of the cloud models
     /// this horaed is configured for. An unknown name is refused.
     #[serde(default)] model: Option<String>,
+    /// The picture's shape by name (square, portrait, landscape, or any
+    /// other the model's sizes give); horaed picks the model's size for it.
+    #[serde(default)] aspect: Option<String>,
     #[serde(default)] #[schema(value_type = Option<Object>)] fields: Option<serde_json::Value>,
     #[serde(default, alias = "session_id")] session_id: Option<String>,
     #[serde(default, alias = "transcript_line")] transcript_line: Option<String>,
@@ -150,7 +153,7 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
         ("prompt", &b.prompt), ("momentId", &b.moment_id), ("setId", &b.set_id), ("shotlistId", &b.shotlist_id),
         ("sessionId", &b.session_id), ("transcriptLine", &b.transcript_line), ("sharedBy", &b.shared_by),
         ("sharedAt", &b.shared_at), ("captionModel", &b.caption_model), ("dims", &b.dims),
-        ("renderServer", &b.render_server), ("startImage", &b.start_image), ("model", &b.model),
+        ("renderServer", &b.render_server), ("startImage", &b.start_image), ("model", &b.model), ("aspect", &b.aspect),
     ];
     for (k, v) in texts {
         if let Some(v) = filled(v) { obj.insert(k.into(), v.into()); }
@@ -199,6 +202,12 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
     if let Some(m) = filled(&b.model) {
         if let Err(why) = crate::config::check_model(&app.cloud_models, m) {
             return refuse(StatusCode::UNPROCESSABLE_ENTITY, "enqueue_model", why);
+        }
+    }
+    if let Some(a) = filled(&b.aspect) {
+        let model = filled(&b.model).unwrap_or(crate::item::DEFAULT_MODEL);
+        if let Err(why) = crate::sizes::check(&app.sizes, model, a) {
+            return refuse(StatusCode::UNPROCESSABLE_ENTITY, "enqueue_aspect", why);
         }
     }
     if let Some(p) = b.priority {

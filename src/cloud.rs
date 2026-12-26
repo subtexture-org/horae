@@ -124,8 +124,11 @@ pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Val
     let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
     // Always a shape (without one a model picks its own, often 16:9) and the
     // 2K size, which matches krea2's scale; the default is about 1 MP.
-    let ratio = match (dim("width"), dim("height")) {
-        (Some(w), Some(h)) => gemini_ratio(w, h),
+    // A configured ratio (from the item's aspect) wins; else the nearest
+    // to the width and height.
+    let ratio = match (payload.get("aspectRatio").and_then(|v| v.as_str()), dim("width"), dim("height")) {
+        (Some(r), _, _) => r,
+        (None, Some(w), Some(h)) => gemini_ratio(w, h),
         _ => "1:1",
     };
     let mut config = serde_json::json!({
