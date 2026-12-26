@@ -121,11 +121,17 @@ pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Val
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let s = settings(payload);
-    let mut config = serde_json::json!({ "responseModalities": ["IMAGE"] });
     let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
-    if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
-        config["imageConfig"] = serde_json::json!({ "aspectRatio": gemini_ratio(w, h) });
-    }
+    // Always a shape (without one a model picks its own, often 16:9) and the
+    // 2K size, which matches krea2's scale; the default is about 1 MP.
+    let ratio = match (dim("width"), dim("height")) {
+        (Some(w), Some(h)) => gemini_ratio(w, h),
+        _ => "1:1",
+    };
+    let mut config = serde_json::json!({
+        "responseModalities": ["IMAGE"],
+        "imageConfig": { "aspectRatio": ratio, "imageSize": "2K" },
+    });
     if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
         config["seed"] = seed.into();
     }
@@ -236,7 +242,10 @@ mod tests {
         let b = gemini_body(&payload).ok().unwrap();
         assert_eq!(b["contents"][0]["parts"][0]["text"], "a lighthouse");
         assert_eq!(b["generationConfig"]["imageConfig"]["aspectRatio"], "4:5");
+        assert_eq!(b["generationConfig"]["imageConfig"]["imageSize"], "2K");
         assert_eq!(b["generationConfig"]["seed"], 3);
+        let bare = gemini_body(&serde_json::json!({ "prompt": "x" })).ok().unwrap();
+        assert_eq!(bare["generationConfig"]["imageConfig"]["aspectRatio"], "1:1");
         let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
         let reply = serde_json::json!({ "candidates": [{ "content": { "parts": [
             { "text": "here it is" },
