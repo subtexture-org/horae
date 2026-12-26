@@ -156,6 +156,11 @@ There is no limit on bounces. While a render server is down, items keep going
 back in line and are tried again. The worker pauses 2 seconds after a bounce
 (15 seconds for clips).
 
+A cloud service that bounces a render (busy, down, over its quota) rests for
+5 minutes. While it rests, cloud workers leave its models' items waiting and
+take items for other cloud models, even newer ones. The first claim after the
+rest is the retry, so a service that comes back is used again within 5 minutes.
+
 An **attempt** is used when the item itself is the problem. `attempts` goes up
 by one. Below `max_attempts` (default 3) the item goes back to `queued` at the
 same step. At `max_attempts` it stops at `failed`. Attempts are used by:

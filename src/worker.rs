@@ -366,9 +366,11 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
 /// the rest (krea2). The deliverer takes every item.
 pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool, cloud: bool, service: &ServiceToken) -> (bool, bool) {
     let step = if delivering { Step::Deliver } else { Step::Render };
+    let resting = if cloud && !delivering { crate::cloud::resting_models(&cfg.cloud_models) } else { Default::default() };
     let lane = match (delivering, cloud) {
         (true, _) => Lane::Any,
-        (false, true) => Lane::Cloud(&cfg.cloud_models),
+        (false, true) if resting.is_empty() => Lane::Cloud(&cfg.cloud_models),
+        (false, true) => Lane::CloudExcept(&cfg.cloud_models, &resting),
         (false, false) => Lane::Gpu(&cfg.cloud_models),
     };
     for soul in &crate::soul::by_next(souls, Process::Image, step, lane) {
@@ -391,6 +393,11 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                     },
                 };
                 if rendered.is_ok() { crate::status::rendered(Process::Image, began.elapsed().as_millis() as u64); }
+                // A cloud service that bounces rests, so its waiting items
+                // do not hold the cloud workers while other services answer.
+                if let (Err(Failure::Bounce(_)), Some(kind)) = (&rendered, cfg.cloud_models.get(item.model())) {
+                    crate::cloud::rest(kind);
+                }
                 match &rendered {
                     Ok(_) => crate::status::image_answer(true, None),
                     Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),
