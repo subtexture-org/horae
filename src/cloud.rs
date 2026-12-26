@@ -4,11 +4,14 @@
 //! as it is, so horaed speaks that API's own JSON.
 //!
 //! Supported kinds: `qwencloud` (Qwen Cloud's asynchronous image generation:
-//! submit a task, poll it, download the result links).
+//! submit a task, poll it, download the result links) and `gemini` (one
+//! synchronous generateContent call per picture, the picture inline as
+//! base64).
 
 use crate::config::Config;
 use crate::service_token::ServiceToken;
 use crate::worker::{check, classify, image_count, picture_kind, settings, Failure};
+use base64::Engine;
 use std::time::{Duration, Instant};
 
 /// How long one cloud render may take, submit to last download.
@@ -21,6 +24,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, kind: &str, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
     match kind {
         "qwencloud" => qwencloud(cfg, http, payload, model, service, POLL, CLOUD_TIMEOUT),
+        "gemini" => gemini(cfg, http, payload, model, service),
         other => Err(Failure::Refused(format!("model {model:?} is mapped to kind {other:?}, which horaed cannot speak"))),
     }
 }
@@ -97,6 +101,85 @@ fn qwencloud(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_jso
     urls.iter().enumerate().map(|(n, url)| download(http, url, n + 1)).collect()
 }
 
+/// The aspect ratios Gemini image models accept, as (name, width/height).
+const GEMINI_RATIOS: [(&str, f64); 10] = [
+    ("1:1", 1.0), ("2:3", 2.0 / 3.0), ("3:2", 1.5), ("3:4", 0.75), ("4:3", 4.0 / 3.0),
+    ("4:5", 0.8), ("5:4", 1.25), ("9:16", 9.0 / 16.0), ("16:9", 16.0 / 9.0), ("21:9", 21.0 / 9.0),
+];
+
+/// The Gemini ratio nearest a requested width and height. Gemini takes a
+/// shape, not a pixel size.
+pub(crate) fn gemini_ratio(w: u64, h: u64) -> &'static str {
+    let want = (w as f64 / h as f64).ln();
+    GEMINI_RATIOS.iter()
+        .min_by(|a, b| (a.1.ln() - want).abs().total_cmp(&(b.1.ln() - want).abs()))
+        .map(|r| r.0).unwrap_or("1:1")
+}
+
+/// The generateContent body for one picture of an item.
+pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Value, Failure> {
+    let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
+    let s = settings(payload);
+    let mut config = serde_json::json!({ "responseModalities": ["IMAGE"] });
+    let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
+    if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
+        config["imageConfig"] = serde_json::json!({ "aspectRatio": gemini_ratio(w, h) });
+    }
+    if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
+        config["seed"] = seed.into();
+    }
+    Ok(serde_json::json!({
+        "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+        "generationConfig": config,
+    }))
+}
+
+/// The pictures in a generateContent reply: every inline data part whose
+/// mime type is an image, under either spelling of the field names.
+pub(crate) fn gemini_pictures(reply: &serde_json::Value) -> Result<Vec<Vec<u8>>, Failure> {
+    let mut out = Vec::new();
+    for cand in reply.get("candidates").and_then(|v| v.as_array()).into_iter().flatten() {
+        for part in cand.pointer("/content/parts").and_then(|v| v.as_array()).into_iter().flatten() {
+            let Some(inline) = part.get("inlineData").or_else(|| part.get("inline_data")) else { continue };
+            let mime = inline.get("mimeType").or_else(|| inline.get("mime_type")).and_then(|v| v.as_str()).unwrap_or("");
+            if !mime.starts_with("image/") { continue; }
+            let data = inline.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data)
+                .map_err(|e| Failure::Refused(format!("gemini picture is not base64: {e}")))?;
+            if picture_kind(&bytes).is_none() {
+                return Err(Failure::Refused(format!("gemini returned {mime} that is not a PNG, JPEG or WebP picture")));
+            }
+            out.push(bytes);
+        }
+    }
+    Ok(out)
+}
+
+/// Gemini makes one picture per call, so an item asking for several makes
+/// that many calls. A reply with no picture (a refusal, or text only) names
+/// the reason it gave.
+fn gemini(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
+    let body = gemini_body(payload)?;
+    let want = image_count(payload, &settings(payload))?;
+    let url = format!("{}/gen/gemini/pick/models/{model}:generateContent", cfg.render_url.trim_end_matches('/'));
+    let mut pictures = Vec::with_capacity(want);
+    while pictures.len() < want {
+        let resp = service.send_blocking(|| http.post(&url).timeout(CLOUD_TIMEOUT).json(&body)).map_err(classify)?;
+        let reply: serde_json::Value = check(resp, "gemini")?.json()
+            .map_err(|e| Failure::Bounce(format!("gemini reply unreadable: {e}")))?;
+        let got = gemini_pictures(&reply)?;
+        if got.is_empty() {
+            let why = reply.pointer("/candidates/0/finishReason").or_else(|| reply.pointer("/promptFeedback/blockReason"))
+                .and_then(|v| v.as_str()).unwrap_or("no reason given");
+            return Err(Failure::Refused(format!("gemini {model} returned no picture: {why}")));
+        }
+        pictures.extend(got);
+    }
+    pictures.truncate(want);
+    Ok(pictures)
+}
+
 /// One result link: signed by the API, so it is fetched directly, with no
 /// token. Tried three times before the render counts as failed.
 fn download(http: &reqwest::blocking::Client, url: &str, n: usize) -> Result<Vec<u8>, Failure> {
@@ -137,6 +220,30 @@ mod tests {
         let b = qwencloud_body(&payload, "qwen-image").ok().unwrap();
         assert_eq!(b["parameters"], serde_json::json!({ "n": 1 }));
         assert!(b["parameters"].get("negative_prompt").is_none());
+    }
+
+    #[test]
+    fn gemini_takes_the_nearest_shape() {
+        assert_eq!(gemini_ratio(1856, 1856), "1:1");
+        assert_eq!(gemini_ratio(1664, 2048), "4:5");
+        assert_eq!(gemini_ratio(2048, 1664), "5:4");
+        assert_eq!(gemini_ratio(1920, 1080), "16:9");
+    }
+
+    #[test]
+    fn gemini_body_and_reply() {
+        let payload = serde_json::json!({ "prompt": "a lighthouse", "settings": { "width": 1664, "height": 2048, "seed": 3 } });
+        let b = gemini_body(&payload).ok().unwrap();
+        assert_eq!(b["contents"][0]["parts"][0]["text"], "a lighthouse");
+        assert_eq!(b["generationConfig"]["imageConfig"]["aspectRatio"], "4:5");
+        assert_eq!(b["generationConfig"]["seed"], 3);
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
+        let reply = serde_json::json!({ "candidates": [{ "content": { "parts": [
+            { "text": "here it is" },
+            { "inlineData": { "mimeType": "image/png", "data": png } },
+        ] } }] });
+        assert_eq!(gemini_pictures(&reply).ok().unwrap().len(), 1);
+        assert!(gemini_pictures(&serde_json::json!({ "candidates": [] })).ok().unwrap().is_empty());
     }
 
     #[test]
