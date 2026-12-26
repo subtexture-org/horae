@@ -29,6 +29,14 @@ pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &s
     }
 }
 
+/// The seed for a cloud API, from the settings: none for a negative seed
+/// (sdapi's "pick one"), else folded into 0..=i32::MAX, the most Qwen Cloud
+/// and Gemini take. coquette rolls seeds across the whole u32 range; a fold
+/// keeps a seed repeatable where a refusal would fail the render.
+fn cloud_seed(settings: &serde_json::Value) -> Option<i64> {
+    settings.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0).map(|n| n & 0x7fff_ffff)
+}
+
 /// The Qwen Cloud task body for one item: the prompt as one user message.
 pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result<serde_json::Value, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
@@ -46,7 +54,7 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
         parameters["size"] = format!("{w}*{h}").into();
     }
     // sdapi's -1 means "pick one"; Qwen Cloud picks one when seed is absent.
-    if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
+    if let Some(seed) = cloud_seed(&s) {
         parameters["seed"] = seed.into();
     }
     Ok(serde_json::json!({ "model": model, "input": input, "parameters": parameters }))
@@ -138,7 +146,7 @@ pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Val
         "responseModalities": ["IMAGE"],
         "imageConfig": { "aspectRatio": ratio, "imageSize": "2K" },
     });
-    if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
+    if let Some(seed) = cloud_seed(&s) {
         config["seed"] = seed.into();
     }
     Ok(serde_json::json!({
@@ -259,6 +267,14 @@ mod tests {
         ] } }] });
         assert_eq!(gemini_pictures(&reply).ok().unwrap().len(), 1);
         assert!(gemini_pictures(&serde_json::json!({ "candidates": [] })).ok().unwrap().is_empty());
+    }
+
+    #[test]
+    fn seeds_fit_the_cloud_apis() {
+        assert_eq!(cloud_seed(&serde_json::json!({ "seed": 7 })), Some(7));
+        assert_eq!(cloud_seed(&serde_json::json!({ "seed": 3836361337u64 })), Some(3836361337 & 0x7fff_ffff));
+        assert!(cloud_seed(&serde_json::json!({ "seed": 4294967295u64 })).unwrap() <= i32::MAX as i64);
+        assert_eq!(cloud_seed(&serde_json::json!({ "seed": -1 })), None);
     }
 
     #[test]
