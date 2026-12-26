@@ -26,9 +26,9 @@ pub struct Config {
     /// Arke kind that serves it (`"qwen-image" = "qwencloud"`). Empty: only
     /// krea2 is accepted.
     pub cloud_models: std::collections::BTreeMap<String, String>,
-    /// The size each model renders at for each aspect a caller may name:
-    /// `[sizes."<model>"]` with `square = "1856x1856"` and so on (a ratio like
-    /// `"4:5"` for gemini models). See src/sizes.rs.
+    /// The size each model renders at for each aspect ratio a caller may
+    /// name: `[sizes."<model>"]` with `"4:5" = "1664x2048"` and so on. See
+    /// src/sizes.rs.
     pub sizes: crate::sizes::Sizes,
     /// How many cloud renders run at once. They have their own workers, so a
     /// cloud render never waits behind the krea2 queue.
@@ -163,7 +163,7 @@ pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config
         identity: own.identity.unwrap_or(defaults.identity),
         syrinx_url: own.syrinx_url.or_else(|| ports.syrinx.map(local)).unwrap_or(defaults.syrinx_url),
     };
-    crate::sizes::validate(&cfg.sizes, &cfg.cloud_models).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+    crate::sizes::validate(&cfg.sizes).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
     Ok(cfg)
 }
 

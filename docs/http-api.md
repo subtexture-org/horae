@@ -21,7 +21,7 @@ Every error body from Horae itself is JSON. The queue routes answer
 | GET | [`/horae/health`](#get-horaehealth) | nothing |
 | GET | [`/horae/whoami`](#get-horaewhoami) | nothing |
 | GET | [`/horae/stores`](#get-horaestores) | nothing |
-| GET | [`/horae/models`](#get-horaemodels) | nothing |
+| GET | [`/horae/image-models`](#get-horaeimage-models) | nothing |
 | GET | `/horae/swagger-ui/` | nothing |
 | GET | `/horae/api-docs/openapi.json` | nothing |
 | POST | [`/horae/{org}/{store}/queue`](#post-horaeorgstorequeue) | write |
@@ -236,27 +236,29 @@ curl -s http://127.0.0.1:7405/horae/stores
 - `graphs` describes the store's one queue graph. A graph descriptor carries
   `readableBy` when the visibility is `shared` and readers are listed.
 
-## GET /horae/models
+## GET /horae/image-models
 
-The image models this horaed accepts and the aspects a caller may name, from
-its config (`cloud_models` and `sizes`). Open, like health.
+The image models this horaed accepts, the default first, each with the
+aspect ratios it takes and the exact pixels it renders for each, from its
+config (`cloud_models` and `sizes`). Open, like health.
 
 ```json
 {
   "default": "krea2",
-  "models": ["krea2", "gemini-3-pro-image", "qwen-image-3.0-pro"],
-  "aspects": ["landscape", "portrait", "square"],
-  "sizes": {
-    "krea2": { "landscape": "2048x1664", "portrait": "1664x2048", "square": "1856x1856" },
-    "gemini-3-pro-image": { "landscape": "5:4", "portrait": "4:5", "square": "1:1" },
-    "qwen-image-3.0-pro": { "landscape": "2304x1792", "portrait": "1792x2304", "square": "2048x2048" }
-  }
+  "models": [
+    { "id": "krea2", "sizes": {
+        "1:1": { "width": 1856, "height": 1856 },
+        "4:5": { "width": 1664, "height": 2048 } } },
+    { "id": "gemini-3-pro-image", "sizes": {
+        "1:1": { "width": 2048, "height": 2048 },
+        "4:5": { "width": 1792, "height": 2304 } } }
+  ]
 }
 ```
 
-`models` lists the default first. `aspects` is every aspect any model
-accepts; `sizes` says which each model has. A model with no sizes configured
-takes no aspect.
+A model with no sizes configured takes no aspect. Gemini returns pictures at
+its own pixel count for the ratio, which can differ slightly from the listed
+size.
 
 ## The queue item
 
@@ -515,7 +517,7 @@ field is `render_payload` (or `render-payload`).
 | `render_payload` | Render settings, stored as `payload.settings`. |
 | `start-image`, `denoising-strength` | Image-to-image. `denoising-strength` needs `start-image` and must be 0 to 1. |
 | `moment-id`, `set-id`, `set-ids`, `shotlist-id` | As in the image payload. `shotlist-id` also affects priority. |
-| `aspect` | The picture's shape by name (for example `square`, `portrait`, `landscape`). horaed renders it at the model's configured size for that aspect; an aspect the model has none for is refused with 422 `enqueue_aspect`, naming the ones it has. |
+| `aspect` | The aspect ratio: one of `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`. horaed renders the model's configured pixels for it; a ratio the model has no size for is refused with 422 `enqueue_aspect`, naming the ones it takes. |
 | `model` | The image model. Left out: `krea2`. Otherwise one of the configured `cloud_models`; any other name is refused with 422 `enqueue_model`, naming the accepted ones. |
 | `chevron`, `conversation-chunk`, `compose-text`, `session-id`, `transcript-line`, `shared-by`, `shared-at`, `caption-model`, `dims`, `render-server` | Kept in the payload. |
 | `payload` | A string. If it is a JSON object, it becomes the start of the item's payload. Otherwise it is kept as `payload.conversation`. |

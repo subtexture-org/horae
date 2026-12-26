@@ -67,8 +67,9 @@ pub struct Body {
     /// The image model: krea2 when left out, else one of the cloud models
     /// this horaed is configured for. An unknown name is refused.
     #[serde(default)] model: Option<String>,
-    /// The picture's shape by name (square, portrait, landscape, or any
-    /// other the model's sizes give); horaed picks the model's size for it.
+    /// The picture's aspect ratio, one of 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4,
+    /// 9:16, 16:9 that the model has a size for; horaed renders the model's
+    /// configured pixels for it.
     #[serde(default)] aspect: Option<String>,
     #[serde(default)] #[schema(value_type = Option<Object>)] fields: Option<serde_json::Value>,
     #[serde(default, alias = "session_id")] session_id: Option<String>,
