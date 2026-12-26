@@ -16,6 +16,28 @@ use std::time::{Duration, Instant};
 
 /// How long one cloud render may take, submit to last download.
 const CLOUD_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a cloud service rests after it bounces a render (busy, down,
+/// over quota). Its items wait without blocking other cloud models, and the
+/// first claim after the rest is the retry.
+pub const REST: Duration = Duration::from_secs(300);
+
+fn rests() -> &'static std::sync::Mutex<std::collections::HashMap<String, Instant>> {
+    static RESTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Instant>>> = std::sync::OnceLock::new();
+    RESTS.get_or_init(Default::default)
+}
+
+/// Rest the service `kind` for [`REST`] from now.
+pub fn rest(kind: &str) {
+    if let Ok(mut r) = rests().lock() { r.insert(kind.to_string(), Instant::now() + REST); }
+}
+
+/// The cloud models whose service is resting now.
+pub fn resting_models(cloud_models: &std::collections::BTreeMap<String, String>) -> std::collections::BTreeSet<String> {
+    let now = Instant::now();
+    let Ok(mut r) = rests().lock() else { return Default::default() };
+    r.retain(|_, until| *until > now);
+    cloud_models.iter().filter(|(_, kind)| r.contains_key(kind.as_str())).map(|(m, _)| m.clone()).collect()
+}
 /// Wait between polls of a running task.
 const POLL: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -216,6 +238,18 @@ fn download(http: &reqwest::blocking::Client, url: &str, n: usize) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rested_service_rests_its_models_only() {
+        let mut cloud = std::collections::BTreeMap::new();
+        cloud.insert("m-one".to_string(), "kind-rest-test".to_string());
+        cloud.insert("m-two".to_string(), "kind-rest-test".to_string());
+        cloud.insert("m-three".to_string(), "kind-other-test".to_string());
+        assert!(super::resting_models(&cloud).is_empty());
+        super::rest("kind-rest-test");
+        let r = super::resting_models(&cloud);
+        assert!(r.contains("m-one") && r.contains("m-two") && !r.contains("m-three"));
+    }
+
     use super::*;
 
     #[test]

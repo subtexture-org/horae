@@ -272,3 +272,24 @@ fn cloud_and_krea2_items_are_claimed_by_their_own_lanes() {
     assert_eq!(got.model(), "qwen-image");
     assert!(soul.claim(Process::Image, Step::Render, Lane::Cloud(&cloud), "cloud/2").unwrap().is_none());
 }
+
+#[test]
+fn a_resting_cloud_model_lets_the_others_go_first() {
+    let soul = Soul::open(&temp_soul("resting", true)).unwrap();
+    let mut cloud = std::collections::BTreeMap::new();
+    cloud.insert("model-a".to_string(), "service-a".to_string());
+    cloud.insert("model-b".to_string(), "service-b".to_string());
+    // The older item is on a resting service; the newer one is not.
+    let mut old = image("an old render", 1);
+    old.payload["model"] = "model-a".into();
+    let old = soul.add(old).unwrap();
+    let mut new = image("a new render", 1);
+    new.payload["model"] = "model-b".into();
+    let new = soul.add(new).unwrap();
+    let resting: std::collections::BTreeSet<String> = ["model-a".to_string()].into();
+    let got = soul.claim(Process::Image, Step::Render, Lane::CloudExcept(&cloud, &resting), "cloud/1").unwrap().unwrap();
+    assert_eq!(got.id, new.id);
+    assert!(soul.claim(Process::Image, Step::Render, Lane::CloudExcept(&cloud, &resting), "cloud/2").unwrap().is_none());
+    let got = soul.claim(Process::Image, Step::Render, Lane::Cloud(&cloud), "cloud/3").unwrap().unwrap();
+    assert_eq!(got.id, old.id);
+}

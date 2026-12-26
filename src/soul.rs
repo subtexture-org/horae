@@ -47,6 +47,9 @@ pub enum Lane<'a> {
     Gpu(&'a BTreeMap<String, String>),
     /// Items whose model is one of these cloud models.
     Cloud(&'a BTreeMap<String, String>),
+    /// Cloud-model items, leaving out the models in the set (their service
+    /// is resting after a refusal, so other cloud models go first).
+    CloudExcept(&'a BTreeMap<String, String>, &'a std::collections::BTreeSet<String>),
 }
 
 impl Lane<'_> {
@@ -55,6 +58,7 @@ impl Lane<'_> {
             Lane::Any => true,
             Lane::Gpu(cloud) => !cloud.contains_key(model),
             Lane::Cloud(cloud) => cloud.contains_key(model),
+            Lane::CloudExcept(cloud, resting) => cloud.contains_key(model) && !resting.contains(model),
         }
     }
 }
