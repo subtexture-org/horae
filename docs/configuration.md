@@ -93,7 +93,9 @@ submits `{render_url}/gen/{kind}/pick/...`, polls the task, and downloads the
 result links itself. horaed speaks two kinds: `qwencloud` (submit a task, poll it, download the
 results) and `gemini` (one `generateContent` call per picture, returned
 inline). Gemini takes a shape rather than a pixel size: the nearest of its
-aspect ratios to the requested width and height is sent. A cloud render may take up to 10 minutes. Sizes are sent as asked; a size or count a model
+aspect ratios to the requested width and height is sent (1:1 when none is
+asked), at Gemini's 2K size. Gemini pictures come back as JPEG at Gemini's
+own pixel counts for that ratio. A cloud render may take up to 10 minutes. Sizes are sent as asked; a size or count a model
 refuses comes back as a failed task naming the reason.
 
 ## Shared `config.toml`
