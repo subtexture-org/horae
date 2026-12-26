@@ -90,6 +90,7 @@ async fn a_cloud_model_renders_on_its_own_lane() {
     let item = soul.get("cloudrender1").unwrap();
     assert_eq!(item.status, Status::Queued);
     assert_eq!(item.step, Some(Step::Deliver));
+    assert_eq!(item.payload["renderModel"], "qwen-image");
     let path = item.payload["spool"][0]["path"].as_str().unwrap().to_string();
     assert_eq!(std::fs::read(&path).unwrap(), png());
     std::fs::remove_dir_all(&dir).ok();

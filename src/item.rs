@@ -57,7 +57,7 @@ pub struct QueueItem {
     pub last_error: Option<String>,
     /// What the work is made from (see ImagePayload and ClipPayload), plus
     /// what horaed records as it goes: spool, delivered, comfyJob, comfyFiles,
-    /// renderedOn, tokenRefused, requestedBy, requestedThrough.
+    /// renderedOn, renderModel, tokenRefused, requestedBy, requestedThrough.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub payload: serde_json::Value,
@@ -189,7 +189,7 @@ pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Optio
 /// The payload keys horaed writes itself as it works. A caller never sets
 /// them: one naming files on a render server, a job to wait on or who asked
 /// would be believed.
-pub const OWN_KEYS: [&str; 8] = ["spool", "delivered", "comfyJob", "comfyFiles", "renderedOn", "tokenRefused", "requestedBy", "requestedThrough"];
+pub const OWN_KEYS: [&str; 9] = ["spool", "delivered", "comfyJob", "comfyFiles", "renderedOn", "renderModel", "tokenRefused", "requestedBy", "requestedThrough"];
 
 /// Make a caller's payload safe to keep: horaed's own keys are dropped, and
 /// a `momentId` must be an id (it becomes a file name and part of an
