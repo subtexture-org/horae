@@ -281,7 +281,7 @@ pub struct NewItem {
 
 #[utoipa::path(post, path = "/horae/{org}/{store}/queue", tag = "queue", params(("org" = String, Path, description = "the store's org: the soul's squad"), ("store" = String, Path, description = "the store: the soul's username")),
     request_body = NewItem,
-    description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields. Refused too: process dream, and an image with no prompt (horaed does not compose yet). Keys horaed writes itself (spool, delivered, comfyJob, comfyFiles, renderedOn, tokenRefused, requestedBy, requestedThrough) are dropped from a sent payload.",
+    description = "Add an item. The payload is the work: ImagePayload for process image, ClipPayload for process clip. A payload missing what its process needs is refused, naming the fields. Refused too: process dream, and an image with no prompt (horaed does not compose yet). Keys horaed writes itself (spool, delivered, comfyJob, comfyFiles, renderedOn, renderModel, tokenRefused, requestedBy, requestedThrough) are dropped from a sent payload.",
     responses((status = 201, body = crate::item::QueueItem), (status = 400, body = crate::api::ErrorBody), (status = 404, body = crate::api::ErrorBody)))]
 async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::Extension(seen): axum::Extension<Seen>, Json(new): Json<NewItem>) -> Response {
     let soul = match open(&app, &id, &seen, crate::access::Need::Write) { Ok(s) => s, Err(r) => return r };

@@ -5,8 +5,10 @@
 //! The Moment (`rdf:about` its full IRI): `copia:origin`, `copia:chevronString`.
 //! The image (`rdf:about=""`, which pand resolves to the media object):
 //! `pan:relatedToId` (one per join, the Moment first), `pan:mediaCreatedDate`,
-//! `pan:renderRequestDate`, and `pan:punctumSteered` (an `xsd:boolean`, true
-//! only when the render's settings switch the Punctum Steer script on). pand
+//! `pan:renderRequestDate`, `pan:renderModel` (the exact model that rendered
+//! it, as the render server named it; left out when unknown), and
+//! `pan:punctumSteered` (an `xsd:boolean`, true only when the render's
+//! settings switch the Punctum Steer script on). pand
 //! drops any pan field it does not accept from a producer.
 //!
 //! Left out on purpose: every render setting. The renderer already wrote them
@@ -130,6 +132,9 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     for j in &joins { lines.push(literal("pan:relatedToId", j)); }
     lines.push(literal("pan:mediaCreatedDate", &pan_date(media_created)));
     lines.push(literal("pan:renderRequestDate", &pan_date(&item.created_date)));
+    if let Some(m) = item.payload.get("renderModel").and_then(|v| v.as_str()).filter(|m| !m.is_empty()) {
+        lines.push(literal("pan:renderModel", m));
+    }
     lines.push(format!(
         "    <pan:punctumSteered rdf:datatype=\"{XSD_BOOLEAN}\">{}</pan:punctumSteered>",
         punctum_steered(item)));
@@ -210,6 +215,15 @@ mod tests {
             status: crate::item::Status::Queued, step: None, priority: 1,
             claimed_date: None, claimed_by: None, attempts: 0, last_error: None, payload,
         }
+    }
+
+    #[test]
+    fn the_render_model_is_stamped_only_when_known() {
+        let at = chrono::Utc::now().fixed_offset();
+        let with = super::build(&item(serde_json::json!({ "renderModel": "a_checkpoint_v2" })), "m", &at);
+        assert!(with.contains("<pan:renderModel>a_checkpoint_v2</pan:renderModel>"), "{with}");
+        let without = super::build(&item(serde_json::json!({})), "m", &at);
+        assert!(!without.contains("renderModel"));
     }
 
     fn steered(payload: serde_json::Value) -> String {

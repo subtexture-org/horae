@@ -67,7 +67,10 @@ pub(crate) fn image_count(payload: &serde_json::Value, settings: &serde_json::Va
     Ok(count)
 }
 
-fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
+/// The pictures, and the exact model the render server says it used.
+type Rendered = (Vec<Vec<u8>>, Option<String>);
+
+fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<Rendered, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let mut body = settings(payload);
@@ -99,14 +102,17 @@ fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::
     if b64s.len() != count {
         return Err(Failure::Refused(format!("asked for {count} image(s), render returned {}", b64s.len())));
     }
-    b64s.iter().enumerate().map(|(n, b)| {
+    // The checkpoint as forge reported it, relayed by Iris unchanged.
+    let model = json.pointer("/provenance/genModel").and_then(|v| v.as_str()).filter(|m| !m.is_empty()).map(String::from);
+    let pngs = b64s.iter().enumerate().map(|(n, b)| {
         let bytes = base64::engine::general_purpose::STANDARD.decode(b)
             .map_err(|e| Failure::Refused(format!("image {} is not base64: {e}", n + 1)))?;
         if !bytes.starts_with(b"\x89PNG") {
             return Err(Failure::Refused(format!("image {} is not a PNG", n + 1)));
         }
         Ok(bytes)
-    }).collect()
+    }).collect::<Result<Vec<_>, Failure>>()?;
+    Ok((pngs, model))
 }
 
 /// One spooled picture: where it is, its Moment, when it first hit disk.
@@ -373,7 +379,8 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                 let began = std::time::Instant::now();
                 let token = soul.token(&item.id);
                 let rendered = match (item.model(), cfg.cloud_models.get(item.model())) {
-                    (_, Some(kind)) => crate::cloud::render(cfg, http, &item.payload, item.model(), kind, service),
+                    (_, Some(kind)) => crate::cloud::render(cfg, http, &item.payload, item.model(), kind, service)
+                        .map(|pics| (pics, Some(item.model().to_string()))),
                     (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &item.payload, token.as_deref(), service),
                     (other, None) => Err(Failure::Refused(format!("model {other:?} is not configured on this horaed"))),
                 };
@@ -383,7 +390,7 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                     Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),
                 }
                 let bounced = match rendered {
-                    Ok(pngs) => {
+                    Ok((pngs, model)) => {
                         let mut paths = Vec::new();
                         let moments = copia::moment_ids(&moment_base(&item), pngs.len());
                         for (moment, png) in moments.iter().zip(&pngs) {
@@ -399,6 +406,7 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                         }
                         let r = soul.update(&item.id, |i| {
                             i.payload["spool"] = serde_json::json!(paths);
+                            if let Some(m) = &model { i.payload["renderModel"] = m.clone().into(); }
                             i.last_error = None;
                             i.moved(Status::Queued, Some(Step::Deliver));
                             Ok(())
