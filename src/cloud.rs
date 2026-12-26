@@ -3,8 +3,8 @@
 //! Arke kind that serves it; Arke holds the API key and forwards the request
 //! as it is, so horaed speaks that API's own JSON.
 //!
-//! Supported kinds: `dashscope` (asynchronous text-to-image: submit a task,
-//! poll it, download the result links).
+//! Supported kinds: `qwencloud` (Qwen Cloud's asynchronous image generation:
+//! submit a task, poll it, download the result links).
 
 use crate::config::Config;
 use crate::service_token::ServiceToken;
@@ -12,47 +12,67 @@ use crate::worker::{check, classify, image_count, picture_kind, settings, Failur
 use std::time::{Duration, Instant};
 
 /// How long one cloud render may take, submit to last download.
-const CLOUD_TIMEOUT: Duration = Duration::from_secs(300);
+const CLOUD_TIMEOUT: Duration = Duration::from_secs(600);
 /// Wait between polls of a running task.
 const POLL: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most pixels asked of a cloud model: the size known to work. A larger
+/// request keeps its shape and is scaled down to fit.
+const MAX_PIXELS: u64 = 1024 * 1024;
+
+/// The size sent for a requested width and height: as asked when it fits
+/// MAX_PIXELS, else scaled down to fit with the same shape, each side a
+/// multiple of 16.
+pub(crate) fn cloud_size(w: u64, h: u64) -> (u64, u64) {
+    if w * h <= MAX_PIXELS {
+        return (w, h);
+    }
+    let scale = (MAX_PIXELS as f64 / (w * h) as f64).sqrt();
+    // The small nudge keeps an exact fit (1328 to 1024) from rounding down.
+    let fit = |side: u64| (((side as f64 * scale + 1e-6) / 16.0).floor() as u64).max(1) * 16;
+    (fit(w), fit(h))
+}
 
 /// Render one item with a cloud model; the pictures' bytes, PNG, JPEG or WebP.
 pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, kind: &str, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
     match kind {
-        "dashscope" => dashscope(cfg, http, payload, model, service, POLL, CLOUD_TIMEOUT),
+        "qwencloud" => qwencloud(cfg, http, payload, model, service, POLL, CLOUD_TIMEOUT),
         other => Err(Failure::Refused(format!("model {model:?} is mapped to kind {other:?}, which horaed cannot speak"))),
     }
 }
 
-/// The DashScope task body for one item.
-pub(crate) fn dashscope_body(payload: &serde_json::Value, model: &str) -> Result<serde_json::Value, Failure> {
+/// The Qwen Cloud task body for one item: the prompt as one user message.
+pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result<serde_json::Value, Failure> {
     let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let s = settings(payload);
-    let mut input = serde_json::json!({ "prompt": prompt });
-    if let Some(neg) = s.get("negative_prompt").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
-        input["negative_prompt"] = neg.into();
-    }
+    let input = serde_json::json!({ "messages": [{ "role": "user", "content": [{ "text": prompt }] }] });
     let mut parameters = serde_json::json!({ "n": image_count(payload, &s)? });
+    if let Some(neg) = s.get("negative_prompt").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
+        parameters["negative_prompt"] = neg.into();
+    }
     let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
     if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
-        parameters["size"] = format!("{w}*{h}").into();
+        let (sw, sh) = cloud_size(w, h);
+        if (sw, sh) != (w, h) {
+            eprintln!("horaed: {model}: {w}x{h} is over the cloud size limit; sending {sw}x{sh}, the same shape");
+        }
+        parameters["size"] = format!("{sw}*{sh}").into();
     }
-    // sdapi's -1 means "pick one"; DashScope picks one when seed is absent.
+    // sdapi's -1 means "pick one"; Qwen Cloud picks one when seed is absent.
     if let Some(seed) = s.get("seed").and_then(|v| v.as_i64()).filter(|n| *n >= 0) {
         parameters["seed"] = seed.into();
     }
     Ok(serde_json::json!({ "model": model, "input": input, "parameters": parameters }))
 }
 
-fn dashscope(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, service: &ServiceToken, poll: Duration, limit: Duration) -> Result<Vec<Vec<u8>>, Failure> {
-    let body = dashscope_body(payload, model)?;
+fn qwencloud(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, service: &ServiceToken, poll: Duration, limit: Duration) -> Result<Vec<Vec<u8>>, Failure> {
+    let body = qwencloud_body(payload, model)?;
     let want = body["parameters"]["n"].as_u64().unwrap_or(1) as usize;
     let base = cfg.render_url.trim_end_matches('/');
     let began = Instant::now();
 
-    let submit = format!("{base}/gen/dashscope/pick/services/aigc/text2image/image-synthesis");
+    let submit = format!("{base}/gen/qwencloud/pick/services/aigc/image-generation/generation");
     let resp = service.send_blocking(|| http.post(&submit).timeout(DOWNLOAD_TIMEOUT)
         .header("X-DashScope-Async", "enable").json(&body)).map_err(classify)?;
     let reply: serde_json::Value = check(resp, "cloud submit")?.json()
@@ -62,7 +82,7 @@ fn dashscope(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_jso
 
     // From here a task exists and is paid for: a hiccup while polling is
     // waited out, never answered by submitting again.
-    let status_url = format!("{base}/gen/dashscope/on/dashscope/tasks/{task}");
+    let status_url = format!("{base}/gen/qwencloud/on/qwencloud/tasks/{task}");
     let output = loop {
         if began.elapsed() > limit {
             return Err(Failure::Refused(format!("cloud task {task} not finished after {}s", limit.as_secs())));
@@ -76,14 +96,19 @@ fn dashscope(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_jso
             "SUCCEEDED" => break output,
             "PENDING" | "RUNNING" | "SUSPENDED" | "" => continue,
             other => {
+                let code = output.get("code").and_then(|v| v.as_str()).unwrap_or("");
                 let why = output.get("message").and_then(|v| v.as_str()).unwrap_or("");
-                return Err(Failure::Refused(format!("cloud task {task} {other}: {why}")));
+                return Err(Failure::Refused(format!("cloud task {task} {other}: {code} {why}")));
             }
         }
     };
 
-    let urls: Vec<String> = output.get("results").and_then(|v| v.as_array()).into_iter().flatten()
-        .filter_map(|r| r.get("url").and_then(|u| u.as_str()).map(String::from)).collect();
+    // Each choice's message holds content parts; the pictures are the parts
+    // of type "image", their signed link under "image".
+    let urls: Vec<String> = output.get("choices").and_then(|v| v.as_array()).into_iter().flatten()
+        .filter_map(|c| c.pointer("/message/content").and_then(|v| v.as_array())).flatten()
+        .filter(|part| part.get("type").and_then(|t| t.as_str()) == Some("image"))
+        .filter_map(|part| part.get("image").and_then(|u| u.as_str()).map(String::from)).collect();
     if urls.len() != want {
         return Err(Failure::Refused(format!("asked for {want} image(s), cloud task {task} returned {}", urls.len())));
     }
@@ -114,25 +139,38 @@ mod tests {
             "prompt": "a lighthouse at dusk", "imageCount": 2,
             "settings": { "width": 1328, "height": 1328, "seed": 7, "negative_prompt": "blur" },
         });
-        let b = dashscope_body(&payload, "qwen-image").ok().unwrap();
+        let b = qwencloud_body(&payload, "qwen-image").ok().unwrap();
         assert_eq!(b["model"], "qwen-image");
-        assert_eq!(b["input"]["prompt"], "a lighthouse at dusk");
-        assert_eq!(b["input"]["negative_prompt"], "blur");
+        assert_eq!(b["input"]["messages"][0]["role"], "user");
+        assert_eq!(b["input"]["messages"][0]["content"][0]["text"], "a lighthouse at dusk");
+        assert_eq!(b["parameters"]["negative_prompt"], "blur");
         assert_eq!(b["parameters"]["n"], 2);
-        assert_eq!(b["parameters"]["size"], "1328*1328");
+        assert_eq!(b["parameters"]["size"], "1024*1024");
         assert_eq!(b["parameters"]["seed"], 7);
     }
 
     #[test]
     fn body_leaves_out_what_was_not_set() {
         let payload = serde_json::json!({ "prompt": "a lighthouse", "settings": { "seed": -1 } });
-        let b = dashscope_body(&payload, "qwen-image").ok().unwrap();
+        let b = qwencloud_body(&payload, "qwen-image").ok().unwrap();
         assert_eq!(b["parameters"], serde_json::json!({ "n": 1 }));
-        assert!(b["input"].get("negative_prompt").is_none());
+        assert!(b["parameters"].get("negative_prompt").is_none());
+    }
+
+    #[test]
+    fn large_sizes_keep_their_shape_and_fit_the_limit() {
+        assert_eq!(cloud_size(1024, 1024), (1024, 1024));
+        assert_eq!(cloud_size(1856, 1856), (1024, 1024));
+        assert_eq!(cloud_size(1328, 1328), (1024, 1024));
+        for (w, h) in [(1664, 2048), (2048, 1664)] {
+            let (sw, sh) = cloud_size(w, h);
+            assert!(sw * sh <= MAX_PIXELS && sw % 16 == 0 && sh % 16 == 0, "{sw}x{sh}");
+            assert_eq!(sw > sh, w > h);
+        }
     }
 
     #[test]
     fn body_without_prompt_is_refused() {
-        assert!(dashscope_body(&serde_json::json!({}), "qwen-image").is_err());
+        assert!(qwencloud_body(&serde_json::json!({}), "qwen-image").is_err());
     }
 }

@@ -257,7 +257,7 @@ fn a_cancelled_item_leaves_nothing_in_the_spool() {
 fn cloud_and_krea2_items_are_claimed_by_their_own_lanes() {
     let soul = Soul::open(&temp_soul("lanes", true)).unwrap();
     let mut cloud = std::collections::BTreeMap::new();
-    cloud.insert("qwen-image".to_string(), "dashscope".to_string());
+    cloud.insert("qwen-image".to_string(), "qwencloud".to_string());
     // The cloud item is older and more urgent, yet a krea2 worker never takes it.
     let mut fast = image("a cloud render", 0);
     fast.payload["model"] = "qwen-image".into();
