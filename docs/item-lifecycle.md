@@ -72,7 +72,8 @@ Work runs on separate threads, so the kinds of work do not wait on each other:
 
 | Threads | Work |
 |---|---|
-| `image/1` ... `image/N` | image renders (`image_workers`, default 1) |
+| `image/1` ... `image/N` | krea2 image renders (`image_workers`, default 1) |
+| `cloud/1` ... `cloud/N` | cloud-model image renders (`cloud_image_workers`, default 2; only when `cloud_models` is set) |
 | `image/deliver` | image deliveries |
 | `clip/1` ... `clip/N` | clip renders (`clip_workers`, default 8, limited to two per clip server that is up) |
 | `clip/deliver` | clip deliveries |

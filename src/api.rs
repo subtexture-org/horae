@@ -178,6 +178,10 @@ pub struct ImagePayload {
     pub chevron: Option<String>,
     /// Which of copia's origins the picture carries (for example `direct-prompt`, `import`); from the item's origin when not sent.
     pub copia_origin: Option<String>,
+    /// The image model: `krea2` when not sent, else one of horaed's configured
+    /// cloud models (rendered through Iris and Arke, on their own workers).
+    /// An unknown name is refused.
+    pub model: Option<String>,
     /// Render settings passed to Iris's /render as they are (sdapi txt2img fields:
     /// width, height, steps, cfg_scale, seed, subseed, sampler_name, batch_size, ...).
     /// horaed sets `prompt` in them, `batch_size` when `imageCount` is sent,

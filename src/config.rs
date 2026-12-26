@@ -20,8 +20,15 @@ pub struct Config {
     /// `.horae/spool/`, so a test install can render without a pand.
     pub deliver: bool,
     pub max_attempts: u32,
-    /// How many renders run at once.
+    /// How many krea2 renders run at once.
     pub image_workers: usize,
+    /// Cloud image models horaed accepts beside krea2, each mapped to the
+    /// Arke kind that serves it (`"qwen-image" = "dashscope"`). Empty: only
+    /// krea2 is accepted.
+    pub cloud_models: std::collections::BTreeMap<String, String>,
+    /// How many cloud renders run at once. They have their own workers, so a
+    /// cloud render never waits behind the krea2 queue.
+    pub cloud_image_workers: usize,
     /// The most clips on the clip servers at once (their own threads: clips
     /// and pictures never wait on each other). Within it, two per server that
     /// answers: one rendering and one waiting behind it.
@@ -38,6 +45,17 @@ pub struct Config {
     pub syrinx_url: String,
 }
 
+/// Refuses a model name horaed cannot render: krea2 and the configured cloud
+/// models are accepted, and the refusal names them.
+pub fn check_model(cloud_models: &std::collections::BTreeMap<String, String>, model: &str) -> Result<(), String> {
+    if model == crate::item::DEFAULT_MODEL || cloud_models.contains_key(model) {
+        return Ok(());
+    }
+    let known: Vec<&str> = std::iter::once(crate::item::DEFAULT_MODEL)
+        .chain(cloud_models.keys().map(String::as_str)).collect();
+    Err(format!("unknown model {model:?}; this horaed renders: {}", known.join(", ")))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -47,6 +65,8 @@ impl Default for Config {
             deliver: true,
             max_attempts: 3,
             image_workers: 1,
+            cloud_models: Default::default(),
+            cloud_image_workers: 2,
             clip_workers: 8,
             clip_timeout_secs: 600,
             identity: "subtexture".into(),
@@ -64,6 +84,8 @@ struct OwnConfig {
     deliver: Option<bool>,
     max_attempts: Option<u32>,
     image_workers: Option<usize>,
+    cloud_models: Option<std::collections::BTreeMap<String, String>>,
+    cloud_image_workers: Option<usize>,
     clip_workers: Option<usize>,
     clip_timeout_secs: Option<u64>,
     identity: Option<String>,
@@ -127,6 +149,8 @@ pub fn load_for_paths(paths: &tessera::SubtexturePaths) -> anyhow::Result<Config
         deliver: own.deliver.unwrap_or(defaults.deliver),
         max_attempts: own.max_attempts.unwrap_or(defaults.max_attempts),
         image_workers: own.image_workers.unwrap_or(defaults.image_workers),
+        cloud_models: own.cloud_models.unwrap_or(defaults.cloud_models),
+        cloud_image_workers: own.cloud_image_workers.unwrap_or(defaults.cloud_image_workers),
         clip_workers: own.clip_workers.unwrap_or(defaults.clip_workers),
         clip_timeout_secs: own.clip_timeout_secs.unwrap_or(defaults.clip_timeout_secs),
         identity: own.identity.unwrap_or(defaults.identity),
@@ -212,4 +236,20 @@ pub fn registered_stores(paths: &tessera::SubtexturePaths) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::check_model;
+
+    #[test]
+    fn krea2_and_configured_models_pass_and_others_are_named() {
+        let mut cloud = std::collections::BTreeMap::new();
+        assert!(check_model(&cloud, "krea2").is_ok());
+        assert!(check_model(&cloud, "qwen-image").is_err());
+        cloud.insert("qwen-image".to_string(), "dashscope".to_string());
+        assert!(check_model(&cloud, "qwen-image").is_ok());
+        let why = check_model(&cloud, "wan").unwrap_err();
+        assert!(why.contains("krea2, qwen-image"), "{why}");
+    }
 }

@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::copia;
 use crate::item::{now, Process, QueueItem, Status, Step};
 use crate::service_token::ServiceToken;
-use crate::soul::{Soul, Souls};
+use crate::soul::{Lane, Soul, Souls};
 use base64::Engine;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,20 +47,31 @@ pub(crate) fn check(resp: reqwest::blocking::Response, what: &str) -> Result<req
     if status.is_server_error() || status.as_u16() == 429 { Err(Failure::Bounce(msg)) } else { Err(Failure::Refused(msg)) }
 }
 
-fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
-    let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
-        .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
-    let mut body = payload.get("settings").cloned().filter(|s| s.is_object()).unwrap_or_else(|| serde_json::json!({}));
-    // sdapi's two multipliers multiply: batch_size images per pass, n_iter passes.
-    let positive = |k: &str| body.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0).unwrap_or(1);
-    let from_settings = positive("batch_size") * positive("n_iter");
+/// The render settings a payload carries, or an empty object.
+pub(crate) fn settings(payload: &serde_json::Value) -> serde_json::Value {
+    payload.get("settings").cloned().filter(|s| s.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// How many pictures one item asks for: `imageCount` (1 to 4), else the
+/// settings' batch_size times n_iter (sdapi's two multipliers). Over 4 is
+/// refused.
+pub(crate) fn image_count(payload: &serde_json::Value, settings: &serde_json::Value) -> Result<usize, Failure> {
+    let positive = |k: &str| settings.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0).unwrap_or(1);
     let count = match payload.get("imageCount").and_then(|n| n.as_u64()) {
         Some(n) => n.clamp(1, 4),
-        None => from_settings,
+        None => positive("batch_size") * positive("n_iter"),
     } as usize;
     if count > 4 {
         return Err(Failure::Refused(format!("asks for {count} images; at most 4")));
     }
+    Ok(count)
+}
+
+fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, token: Option<&str>, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
+    let prompt = payload.get("prompt").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
+    let mut body = settings(payload);
+    let count = image_count(payload, &body)?;
     body["prompt"] = prompt.into();
     // image-to-image: the start picture comes from Pan; Iris's /render takes it
     // as reference_b64 and sends forge an img2img. Without a sent denoising strength,
@@ -345,15 +356,27 @@ pub(crate) fn fail(cfg: &Config, soul: &Soul, id: &str, step: Step, failure: Fai
 /// One pass over every soul: at most one render, or (`delivering`) at most
 /// one delivery. Rendering and delivering run on separate threads, so a slow
 /// or stuck pand never stops the renders.
-pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool, service: &ServiceToken) -> (bool, bool) {
+/// `cloud`: this render worker takes only cloud-model items; otherwise only
+/// the rest (krea2). The deliverer takes every item.
+pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>], name: &str, delivering: bool, cloud: bool, service: &ServiceToken) -> (bool, bool) {
     let step = if delivering { Step::Deliver } else { Step::Render };
-    for soul in &crate::soul::by_next(souls, Process::Image, step) {
+    let lane = match (delivering, cloud) {
+        (true, _) => Lane::Any,
+        (false, true) => Lane::Cloud(&cfg.cloud_models),
+        (false, false) => Lane::Gpu(&cfg.cloud_models),
+    };
+    for soul in &crate::soul::by_next(souls, Process::Image, step, lane) {
         if !delivering {
         // Render.
-        match soul.claim(Process::Image, Step::Render, name) {
+        match soul.claim(Process::Image, Step::Render, lane, name) {
             Ok(Some(item)) => {
                 let began = std::time::Instant::now();
-                let rendered = render(cfg, http, &item.payload, soul.token(&item.id).as_deref(), service);
+                let token = soul.token(&item.id);
+                let rendered = match (item.model(), cfg.cloud_models.get(item.model())) {
+                    (_, Some(kind)) => crate::cloud::render(cfg, http, &item.payload, item.model(), kind, service),
+                    (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &item.payload, token.as_deref(), service),
+                    (other, None) => Err(Failure::Refused(format!("model {other:?} is not configured on this horaed"))),
+                };
                 if rendered.is_ok() { crate::status::rendered(Process::Image, began.elapsed().as_millis() as u64); }
                 match &rendered {
                     Ok(_) => crate::status::image_answer(true, None),
@@ -364,7 +387,8 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                         let mut paths = Vec::new();
                         let moments = copia::moment_ids(&moment_base(&item), pngs.len());
                         for (moment, png) in moments.iter().zip(&pngs) {
-                            let path = soul.spool.join(format!("{moment}.png"));
+                            let ext = match picture_kind(png) { Some("image/jpeg") => "jpg", Some("image/webp") => "webp", _ => "png" };
+                            let path = soul.spool.join(format!("{moment}.{ext}"));
                             if let Err(e) = std::fs::write(&path, png) {
                                 return (true, fail(cfg, soul, &item.id, Step::Render, Failure::Bounce(format!("spool write: {e}"))));
                             }
@@ -397,7 +421,7 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
         if !delivering || !cfg.deliver {
             continue;
         }
-        match soul.claim(Process::Image, Step::Deliver, name) {
+        match soul.claim(Process::Image, Step::Deliver, lane, name) {
             Ok(Some(item)) => {
                 let spool = spooled(&item);
                 if spool.is_empty() {
@@ -451,17 +475,20 @@ pub fn spawn_with_token(cfg: Config, souls: Souls, service: ServiceToken) {
         }
         std::thread::sleep(IDLE);
     });
-    // One thread delivers; image_workers threads render.
-    let workers = (0..cfg.image_workers.max(1)).map(|n| (format!("image/{}", n + 1), false));
-    let deliverer = cfg.deliver.then(|| ("image/deliver".to_string(), true));
-    for (name, delivering) in workers.chain(deliverer) {
+    // One thread delivers; image_workers threads render krea2, and
+    // cloud_image_workers threads render cloud models when any are set.
+    let workers = (0..cfg.image_workers.max(1)).map(|n| (format!("image/{}", n + 1), false, false));
+    let cloud_count = if cfg.cloud_models.is_empty() { 0 } else { cfg.cloud_image_workers };
+    let cloud = (0..cloud_count).map(|n| (format!("cloud/{}", n + 1), false, true));
+    let deliverer = cfg.deliver.then(|| ("image/deliver".to_string(), true, false));
+    for (name, delivering, cloud) in workers.chain(cloud).chain(deliverer) {
         let cfg = cfg.clone();
         let souls = souls.clone();
         let service = service.clone();
         std::thread::spawn(move || {
             let http = reqwest::blocking::Client::new();
             loop {
-                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering, &service);
+                let (worked, bounced) = pass(&cfg, &http, &souls.list(), &name, delivering, cloud, &service);
                 if bounced {
                     std::thread::sleep(BACKOFF);
                 } else if !worked {

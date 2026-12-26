@@ -36,6 +36,8 @@ pub struct App {
     pub gate: crate::access::Gate,
     pub started: DateTime<FixedOffset>,
     pub port: u16,
+    /// The cloud image models accepted beside krea2 (config `cloud_models`).
+    pub cloud_models: std::collections::BTreeMap<String, String>,
 }
 
 type Shared = Arc<App>;
@@ -291,6 +293,14 @@ async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
+    if let Some(model) = payload.get("model") {
+        let checked = match model.as_str() {
+            Some(m) if new.process == Process::Image => crate::config::check_model(&app.cloud_models, m),
+            Some(_) => Err("model applies to process image only".to_string()),
+            None => Err("model must be a string".to_string()),
+        };
+        if let Err(e) = checked { return error(StatusCode::UNPROCESSABLE_ENTITY, e); }
+    }
     let at = now();
     let mut item = QueueItem {
         id: new_id(), title: new.title, description: new.description,
