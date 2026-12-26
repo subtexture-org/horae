@@ -1,12 +1,12 @@
 //! horaed's routes, in the Subtexture Standard's shape `/{app}/{org}/{store}/...`
 //! (org = the soul's squad, store = its username). No hash id is shown or taken.
-//! health, whoami, stores, models and the interface spec are open; every route under
+//! health, whoami, stores, image-models and the interface spec are open; every route under
 //! a store passes the gate in `access.rs` first.
 //!
 //!   GET  /horae/health
 //!   GET  /horae/whoami                              who horaed takes the caller to be
 //!   GET  /horae/stores                              org, store, base, folder, as_of, graphs
-//!   GET  /horae/models                              accepted models, aspects, and sizes
+//!   GET  /horae/image-models                        accepted image models and their sizes
 //!   POST /horae/{org}/{store}/queue                 add an item
 //!   GET  /horae/{org}/{store}/queue[?since=RFC3339] list items (changed since, oldest first)
 //!   GET  /horae/{org}/{store}/queue/{item}
@@ -91,7 +91,7 @@ pub fn permit(app: &App, seen: &Seen, soul: &Soul, need: crate::access::Need) ->
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "horaed", description = "Horae, the processing queue: every soul's queue on this machine, one door. Items are received, processed (image renders through Iris, clips through Iris's LTX), labelled and delivered to Pan. This document IS the interface spec."),
-    paths(health, whoami, stores, models, add, list, one, cancel, sparql_get, sparql_post, crate::enqueue::enqueue),
+    paths(health, whoami, stores, image_models, add, list, one, cancel, sparql_get, sparql_post, crate::enqueue::enqueue),
     components(schemas(crate::item::QueueItem, crate::item::Process, crate::item::Status, crate::item::Step, crate::item::Origin, NewItem,
                        crate::api::ImagePayload, crate::api::ClipPayload, crate::enqueue::Body,
                        crate::api::ErrorBody, crate::api::EnqueueRefusal, crate::api::EnqueueAnswer, crate::api::HealthResponse,
@@ -110,7 +110,7 @@ pub fn router(app: Shared) -> Router {
         .route("/horae/health", get(health))
         .route("/horae/whoami", get(whoami))
         .route("/horae/stores", get(stores))
-        .route("/horae/models", get(models))
+        .route("/horae/image-models", get(image_models))
         .route("/horae/{org}/{store}/queue", post(add).get(list))
         .route("/horae/{org}/{store}/queue/{item}", get(one))
         .route("/horae/{org}/{store}/queue/{item}/cancel", post(cancel))
@@ -164,22 +164,13 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
     }
 }
 
-#[utoipa::path(get, path = "/horae/models", tag = "meta", description = "The image models this horaed accepts, the aspects a caller may name, and each model's size for each aspect, all from horaed's config.", responses((status = 200, body = crate::api::Models)))]
-async fn models(State(app): State<Shared>) -> Response {
-    let mut ids = vec![crate::item::DEFAULT_MODEL.to_string()];
-    ids.extend(app.cloud_models.keys().cloned());
-    let mut aspects: Vec<String> = app.sizes.values().flat_map(|t| t.keys().cloned()).collect();
-    aspects.sort();
-    aspects.dedup();
-    let sizes: serde_json::Map<String, serde_json::Value> = ids.iter()
-        .map(|m| (m.clone(), serde_json::json!(app.sizes.get(m).cloned().unwrap_or_default())))
+#[utoipa::path(get, path = "/horae/image-models", tag = "meta", description = "The image models this horaed accepts, the default first, each with the aspect ratios it takes and the exact pixels it renders for each, from horaed's config.", responses((status = 200, body = crate::api::ImageModels)))]
+async fn image_models(State(app): State<Shared>) -> Response {
+    let ids = std::iter::once(crate::item::DEFAULT_MODEL.to_string()).chain(app.cloud_models.keys().cloned());
+    let models: Vec<serde_json::Value> = ids
+        .map(|id| serde_json::json!({ "id": id, "sizes": crate::sizes::listing(&app.sizes, &id) }))
         .collect();
-    Json(serde_json::json!({
-        "default": crate::item::DEFAULT_MODEL,
-        "models": ids,
-        "aspects": aspects,
-        "sizes": sizes,
-    })).into_response()
+    Json(serde_json::json!({ "default": crate::item::DEFAULT_MODEL, "models": models })).into_response()
 }
 
 #[utoipa::path(get, path = "/horae/whoami", tag = "meta", description = "Who horaed takes the caller to be, from the bearer token (none sent: caller null).", responses((status = 200, body = crate::api::WhoAmI), (status = 401, body = crate::api::ErrorBody)))]

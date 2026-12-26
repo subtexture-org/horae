@@ -120,18 +120,20 @@ pub struct ClipServers {
 }
 
 #[derive(Serialize, ToSchema)]
-pub struct Models {
+pub struct ImageModels {
     /// The model an image renders with when none is named.
     #[schema(example = "krea2")]
     pub default: String,
-    /// Every model name accepted, the default first.
-    pub models: Vec<String>,
-    /// Every aspect name any model accepts.
-    #[schema(example = json!(["landscape", "portrait", "square"]))]
-    pub aspects: Vec<String>,
-    /// Per model, each aspect it accepts and the size it renders at
-    /// ("1664x2048", or a ratio like "4:5" for Gemini models).
-    #[schema(value_type = Object)]
+    /// Every accepted model, the default first.
+    pub models: Vec<ImageModel>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ImageModel {
+    #[schema(example = "krea2")]
+    pub id: String,
+    /// Each aspect ratio the model takes and the exact pixels it renders.
+    #[schema(value_type = Object, example = json!({"1:1": {"width": 1856, "height": 1856}, "4:5": {"width": 1664, "height": 2048}}))]
     pub sizes: serde_json::Value,
 }
 
