@@ -6,7 +6,8 @@
 //! The image (`rdf:about=""`, which pand resolves to the media object):
 //! `pan:relatedToId` (one per join, the Moment first), `pan:mediaCreatedDate`,
 //! `pan:renderRequestDate`, `pan:renderModel` (the exact model that rendered
-//! it, as the render server named it; left out when unknown), and
+//! it, as the render server named it; left out when unknown), `pan:renderPrompt`
+//! (the prompt exactly as sent, for every model), and
 //! `pan:punctumSteered` (an `xsd:boolean`, true only when the render's
 //! settings switch the Punctum Steer script on). pand
 //! drops any pan field it does not accept from a producer.
@@ -73,7 +74,11 @@ fn xml_text(s: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
+            // A bare CR would be read back as LF; the reference keeps it.
+            '\r' => out.push_str("&#13;"),
+            // Characters XML 1.0 cannot carry are left out, so the packet stays valid.
+            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n') => {}
+            '\u{FFFE}' | '\u{FFFF}' => {}
             c => out.push(c),
         }
     }
@@ -134,6 +139,11 @@ pub fn build(item: &QueueItem, moment: &str, media_created: &DateTime<FixedOffse
     lines.push(literal("pan:renderRequestDate", &pan_date(&item.created_date)));
     if let Some(m) = item.payload.get("renderModel").and_then(|v| v.as_str()).filter(|m| !m.is_empty()) {
         lines.push(literal("pan:renderModel", m));
+    }
+    // The prompt exactly as sent to the renderer, for every model: cloud
+    // renders carry no request record of their own.
+    if let Some(p) = item.payload.get("prompt").and_then(|v| v.as_str()).filter(|p| !p.is_empty()) {
+        lines.push(literal("pan:renderPrompt", p)); // verbatim, no trimming
     }
     lines.push(format!(
         "    <pan:punctumSteered rdf:datatype=\"{XSD_BOOLEAN}\">{}</pan:punctumSteered>",
@@ -224,6 +234,16 @@ mod tests {
         assert!(with.contains("<pan:renderModel>a_checkpoint_v2</pan:renderModel>"), "{with}");
         let without = super::build(&item(serde_json::json!({})), "m", &at);
         assert!(!without.contains("renderModel"));
+    }
+
+    #[test]
+    fn prompt_is_stamped_verbatim() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00").unwrap();
+        let prompt = "  a <red> fox & \"hen\"\r\nin snow, 雪の狐\u{7}  ";
+        let with = super::build(&item(serde_json::json!({ "prompt": prompt })), "m", &at);
+        assert!(with.contains("<pan:renderPrompt>  a &lt;red&gt; fox &amp; &quot;hen&quot;&#13;\nin snow, 雪の狐  </pan:renderPrompt>"), "{with}");
+        let without = super::build(&item(serde_json::json!({})), "m", &at);
+        assert!(!without.contains("renderPrompt"));
     }
 
     fn steered(payload: serde_json::Value) -> String {
