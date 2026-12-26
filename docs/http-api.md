@@ -492,6 +492,7 @@ field is `render_payload` (or `render-payload`).
 | `render_payload` | Render settings, stored as `payload.settings`. |
 | `start-image`, `denoising-strength` | Image-to-image. `denoising-strength` needs `start-image` and must be 0 to 1. |
 | `moment-id`, `set-id`, `set-ids`, `shotlist-id` | As in the image payload. `shotlist-id` also affects priority. |
+| `model` | The image model. Left out: `krea2`. Otherwise one of the configured `cloud_models`; any other name is refused with 422 `enqueue_model`, naming the accepted ones. |
 | `chevron`, `conversation-chunk`, `compose-text`, `session-id`, `transcript-line`, `shared-by`, `shared-at`, `caption-model`, `dims`, `render-server` | Kept in the payload. |
 | `payload` | A string. If it is a JSON object, it becomes the start of the item's payload. Otherwise it is kept as `payload.conversation`. |
 | `priority` | Accepted and ignored. The route sets priority itself. |

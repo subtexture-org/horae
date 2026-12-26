@@ -105,7 +105,15 @@ fn integer(value: i64) -> Literal {
     Literal::new_typed_literal(value.to_string(), xsd::INTEGER)
 }
 
+/// The model an image renders with when its payload names none.
+pub const DEFAULT_MODEL: &str = "krea2";
+
 impl QueueItem {
+    /// The model this item renders with: `payload.model`, else krea2.
+    pub fn model(&self) -> &str {
+        self.payload.get("model").and_then(|v| v.as_str()).filter(|m| !m.is_empty()).unwrap_or(DEFAULT_MODEL)
+    }
+
     pub fn subject(&self, base: &str) -> NamedNode {
         NamedNode::new_unchecked(format!("{base}horae/QueueItem/{}", self.id))
     }

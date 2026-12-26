@@ -25,9 +25,9 @@ type ClaimKey = (i64, When, String);
 #[derive(Default)]
 struct Items {
     all: BTreeMap<String, QueueItem>,
-    /// Queued items per (process, step), in claim order: lowest priority
-    /// number, then oldest, then id.
-    queued: BTreeMap<(&'static str, &'static str), BTreeSet<ClaimKey>>,
+    /// Queued items per (process, step, model), in claim order: lowest
+    /// priority number, then oldest, then id.
+    queued: BTreeMap<(&'static str, &'static str, String), BTreeSet<ClaimKey>>,
     /// Items per status.
     statuses: BTreeMap<&'static str, usize>,
     /// Queued or running items per (process, step); "none" when unstepped.
@@ -36,6 +36,27 @@ struct Items {
     active: BTreeSet<(When, String)>,
     /// Per process, the latest `updatedDate` of a completed item.
     last_completed: BTreeMap<&'static str, When>,
+}
+
+/// Which queued items a worker may take, by the model they render with.
+#[derive(Clone, Copy)]
+pub enum Lane<'a> {
+    /// Every item.
+    Any,
+    /// Items whose model is not one of these cloud models (krea2).
+    Gpu(&'a BTreeMap<String, String>),
+    /// Items whose model is one of these cloud models.
+    Cloud(&'a BTreeMap<String, String>),
+}
+
+impl Lane<'_> {
+    fn takes(&self, model: &str) -> bool {
+        match self {
+            Lane::Any => true,
+            Lane::Gpu(cloud) => !cloud.contains_key(model),
+            Lane::Cloud(cloud) => cloud.contains_key(model),
+        }
+    }
 }
 
 fn step_str(step: Option<Step>) -> &'static str {
@@ -65,7 +86,7 @@ impl Items {
                     self.active.insert((i.created_date, i.id.clone()));
                 }
                 if let (Status::Queued, Some(step)) = (i.status, i.step) {
-                    self.queued.entry((i.process.as_str(), step.as_str())).or_default()
+                    self.queued.entry((i.process.as_str(), step.as_str(), i.model().to_string())).or_default()
                         .insert((i.priority, i.created_date, i.id.clone()));
                 }
             }
@@ -88,7 +109,7 @@ impl Items {
             dec(&mut self.waiting, (i.process.as_str(), step_str(i.step)));
             self.active.remove(&(i.created_date, i.id.clone()));
             if let (Status::Queued, Some(step)) = (i.status, i.step) {
-                let key = (i.process.as_str(), step.as_str());
+                let key = (i.process.as_str(), step.as_str(), i.model().to_string());
                 if let Some(set) = self.queued.get_mut(&key) {
                     set.remove(&(i.priority, i.created_date, i.id.clone()));
                     if set.is_empty() { self.queued.remove(&key); }
@@ -97,9 +118,15 @@ impl Items {
         }
     }
 
-    /// The claim-order key of the next queued item at (process, step).
-    fn next(&self, process: Process, step: Step) -> Option<&ClaimKey> {
-        self.queued.get(&(process.as_str(), step.as_str())).and_then(|s| s.first())
+    /// The claim-order key of the next queued item at (process, step) that
+    /// this lane takes.
+    fn next(&self, process: Process, step: Step, lane: Lane) -> Option<&ClaimKey> {
+        let (p, st) = (process.as_str(), step.as_str());
+        self.queued.range((p, st, String::new())..)
+            .take_while(|((kp, ks, _), _)| *kp == p && *ks == st)
+            .filter(|((_, _, model), _)| lane.takes(model))
+            .filter_map(|(_, set)| set.first())
+            .min()
     }
 }
 
@@ -544,15 +571,15 @@ impl Soul {
     }
 
     /// The (priority, createdDate) of the item `claim` would take next here.
-    pub fn next_key(&self, process: Process, step: Step) -> Option<(i64, chrono::DateTime<chrono::FixedOffset>)> {
-        self.lock().next(process, step).map(|(p, t, _)| (*p, *t))
+    pub fn next_key(&self, process: Process, step: Step, lane: Lane) -> Option<(i64, chrono::DateTime<chrono::FixedOffset>)> {
+        self.lock().next(process, step, lane).map(|(p, t, _)| (*p, *t))
     }
 
     /// The next queued item of this process at this step: lowest priority
     /// number first, then oldest. Marked running in the same lock.
-    pub fn claim(&self, process: Process, step: Step, by: &str) -> Result<Option<QueueItem>> {
+    pub fn claim(&self, process: Process, step: Step, lane: Lane, by: &str) -> Result<Option<QueueItem>> {
         let mut items = self.lock();
-        let Some(id) = items.next(process, step).map(|(_, _, id)| id.clone()) else { return Ok(None) };
+        let Some(id) = items.next(process, step, lane).map(|(_, _, id)| id.clone()) else { return Ok(None) };
         let mut item = items[&id].clone();
         item.moved(Status::Running, Some(step));
         item.claimed_date = Some(now());
@@ -573,9 +600,9 @@ fn spool_paths(payload: &serde_json::Value) -> Vec<String> {
 /// taken across all stores: lowest priority first, then oldest. Priority is
 /// one order across every store, not a per-store one, so one store's long
 /// backlog cannot hold back another store's urgent item.
-pub fn by_next(souls: &[std::sync::Arc<Soul>], process: Process, step: Step) -> Vec<std::sync::Arc<Soul>> {
+pub fn by_next(souls: &[std::sync::Arc<Soul>], process: Process, step: Step, lane: Lane) -> Vec<std::sync::Arc<Soul>> {
     let mut keyed: Vec<_> = souls.iter()
-        .filter_map(|s| s.next_key(process, step).map(|k| (k, s.clone())))
+        .filter_map(|s| s.next_key(process, step, lane).map(|k| (k, s.clone())))
         .collect();
     keyed.sort_by_key(|(k, _)| *k);
     keyed.into_iter().map(|(_, s)| s).collect()

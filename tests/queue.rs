@@ -1,5 +1,5 @@
 use horae::item::{new_id, now, Origin, Process, QueueItem, Status, Step};
-use horae::soul::Soul;
+use horae::soul::{Lane, Soul};
 use oxigraph::model::{GraphName, Term};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ fn the_file_is_the_record_and_the_graph_comes_back_from_it() {
         let soul = Soul::open(&dir).unwrap();
         id = soul.add(image("a lighthouse", 1)).unwrap().id;
         // Claimed, then horaed "dies" with the claim held.
-        soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
+        soul.claim(Process::Image, Step::Render, Lane::Any, "image/1").unwrap().unwrap();
         assert!(dir.join(format!(".horae/files/{id}.json")).exists());
     }
     // A fresh open holds nothing but the files: the graph must come back from them.
@@ -51,12 +51,12 @@ fn a_claim_is_taken_once_in_priority_then_age_order() {
     let soul = Soul::open(&temp_soul("claim", true)).unwrap();
     let late = soul.add(image("later, lower lane", 2)).unwrap();
     let first = soul.add(image("urgent", 0)).unwrap();
-    let got = soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
+    let got = soul.claim(Process::Image, Step::Render, Lane::Any, "image/1").unwrap().unwrap();
     assert_eq!(got.id, first.id);
     assert_eq!(got.status, Status::Running);
-    let next = soul.claim(Process::Image, Step::Render, "image/2").unwrap().unwrap();
+    let next = soul.claim(Process::Image, Step::Render, Lane::Any, "image/2").unwrap().unwrap();
     assert_eq!(next.id, late.id);
-    assert!(soul.claim(Process::Image, Step::Render, "image/3").unwrap().is_none());
+    assert!(soul.claim(Process::Image, Step::Render, Lane::Any, "image/3").unwrap().is_none());
 }
 
 /// calamus drops subtexture: names from its index, so a stored one would be
@@ -212,8 +212,8 @@ fn the_index_agrees_with_the_items_through_every_change() {
     let b = soul.add(image("b", 1)).unwrap();
     let c = soul.add(image("c", 1)).unwrap();
     // b and c share a priority: the older (b) is next.
-    assert_eq!(soul.next_key(Process::Image, Step::Render), Some((1, b.created_date)));
-    let claimed = soul.claim(Process::Image, Step::Render, "image/1").unwrap().unwrap();
+    assert_eq!(soul.next_key(Process::Image, Step::Render, Lane::Any), Some((1, b.created_date)));
+    let claimed = soul.claim(Process::Image, Step::Render, Lane::Any, "image/1").unwrap().unwrap();
     assert_eq!(claimed.id, b.id);
     soul.update(&c.id, |i| { i.moved(Status::Cancelled, None); Ok(()) }).unwrap();
     soul.update(&b.id, |i| { i.moved(Status::Queued, Some(Step::Deliver)); Ok(()) }).unwrap();
@@ -228,13 +228,13 @@ fn the_index_agrees_with_the_items_through_every_change() {
     assert_eq!(soul.oldest_active_waiting(), Some(a.created_date));
     soul.update(&b.id, |i| { i.moved(Status::Completed, None); Ok(()) }).unwrap();
     assert!(soul.work(Process::Image).1.is_some(), "a completion is seen");
-    assert_eq!(soul.claim(Process::Image, Step::Render, "image/2").unwrap().unwrap().id, a.id);
-    assert!(soul.claim(Process::Image, Step::Render, "image/3").unwrap().is_none());
+    assert_eq!(soul.claim(Process::Image, Step::Render, Lane::Any, "image/2").unwrap().unwrap().id, a.id);
+    assert!(soul.claim(Process::Image, Step::Render, Lane::Any, "image/3").unwrap().is_none());
     // A fresh open builds the same answers from the files.
     drop(soul);
     let again = Soul::open(&dir).unwrap();
     assert_eq!(again.counts().get("queued"), Some(&1), "the running claim is released to queued at start");
-    assert_eq!(again.next_key(Process::Image, Step::Render).map(|k| k.0), Some(2));
+    assert_eq!(again.next_key(Process::Image, Step::Render, Lane::Any).map(|k| k.0), Some(2));
     assert_eq!(again.list(None).len(), 3);
     assert_eq!(again.list(Some(b.created_date)).len(), 3);
 }
@@ -251,4 +251,24 @@ fn a_cancelled_item_leaves_nothing_in_the_spool() {
     assert!(png.exists());
     soul.update(&id, |i| { let step = i.step; i.moved(Status::Cancelled, step); Ok(()) }).unwrap();
     assert!(!png.exists(), "a cancelled item's spool file is deleted");
+}
+
+#[test]
+fn cloud_and_krea2_items_are_claimed_by_their_own_lanes() {
+    let soul = Soul::open(&temp_soul("lanes", true)).unwrap();
+    let mut cloud = std::collections::BTreeMap::new();
+    cloud.insert("qwen-image".to_string(), "dashscope".to_string());
+    // The cloud item is older and more urgent, yet a krea2 worker never takes it.
+    let mut fast = image("a cloud render", 0);
+    fast.payload["model"] = "qwen-image".into();
+    let fast = soul.add(fast).unwrap();
+    let slow = soul.add(image("a krea2 render", 2)).unwrap();
+    assert_eq!(soul.next_key(Process::Image, Step::Render, Lane::Gpu(&cloud)).map(|k| k.0), Some(2));
+    let got = soul.claim(Process::Image, Step::Render, Lane::Gpu(&cloud), "image/1").unwrap().unwrap();
+    assert_eq!(got.id, slow.id);
+    assert!(soul.claim(Process::Image, Step::Render, Lane::Gpu(&cloud), "image/2").unwrap().is_none());
+    let got = soul.claim(Process::Image, Step::Render, Lane::Cloud(&cloud), "cloud/1").unwrap().unwrap();
+    assert_eq!(got.id, fast.id);
+    assert_eq!(got.model(), "qwen-image");
+    assert!(soul.claim(Process::Image, Step::Render, Lane::Cloud(&cloud), "cloud/2").unwrap().is_none());
 }

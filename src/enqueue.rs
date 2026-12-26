@@ -64,6 +64,9 @@ pub struct Body {
     /// More Pan ImageSets the pictures join, as bare names; `set-id` still works and both may be sent.
     #[serde(default, alias = "set_ids")] set_ids: Option<Vec<String>>,
     #[serde(default, alias = "shotlist_id")] shotlist_id: Option<String>,
+    /// The image model: krea2 when left out, else one of the cloud models
+    /// this horaed is configured for. An unknown name is refused.
+    #[serde(default)] model: Option<String>,
     #[serde(default)] #[schema(value_type = Option<Object>)] fields: Option<serde_json::Value>,
     #[serde(default, alias = "session_id")] session_id: Option<String>,
     #[serde(default, alias = "transcript_line")] transcript_line: Option<String>,
@@ -147,7 +150,7 @@ fn fold(b: &Body) -> serde_json::Map<String, serde_json::Value> {
         ("prompt", &b.prompt), ("momentId", &b.moment_id), ("setId", &b.set_id), ("shotlistId", &b.shotlist_id),
         ("sessionId", &b.session_id), ("transcriptLine", &b.transcript_line), ("sharedBy", &b.shared_by),
         ("sharedAt", &b.shared_at), ("captionModel", &b.caption_model), ("dims", &b.dims),
-        ("renderServer", &b.render_server), ("startImage", &b.start_image),
+        ("renderServer", &b.render_server), ("startImage", &b.start_image), ("model", &b.model),
     ];
     for (k, v) in texts {
         if let Some(v) = filled(v) { obj.insert(k.into(), v.into()); }
@@ -193,6 +196,11 @@ pub async fn enqueue(State(app): State<Arc<App>>, Path((org, store)): Path<(Stri
         Ok(s) => s,
         Err(why) => return refuse(StatusCode::BAD_REQUEST, "enqueue_invalid", format!("origin {:?} mode {:?}: {why}", b.origin, b.mode)),
     };
+    if let Some(m) = filled(&b.model) {
+        if let Err(why) = crate::config::check_model(&app.cloud_models, m) {
+            return refuse(StatusCode::UNPROCESSABLE_ENTITY, "enqueue_model", why);
+        }
+    }
     if let Some(p) = b.priority {
         eprintln!("horaed: enqueue IGNORING caller priority {p} (origin {:?} mode {:?}); priority is the door's", b.origin, b.mode);
     }

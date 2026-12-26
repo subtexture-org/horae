@@ -51,7 +51,9 @@ All keys are optional and top-level.
 | `syrinx_url` | string | `"http://127.0.0.1:7400"` | Syrinx. horaed reads `GET {syrinx_url}/squad` to learn more store folders. |
 | `deliver` | boolean | `true` | Deliver finished media to pand. When `false`, no delivery threads run and items wait at step `deliver` with their files in `.horae/spool/`. |
 | `max_attempts` | integer | `3` | Failed attempts before an item stops at `failed`. Bounces do not count. |
-| `image_workers` | integer | `1` | Image render threads. `0` is treated as `1`. |
+| `image_workers` | integer | `1` | krea2 image render threads. `0` is treated as `1`. |
+| `cloud_models` | table | empty | Cloud image models accepted beside krea2, each mapped to the Arke kind that serves it, e.g. `"qwen-image" = "dashscope"`. A request naming any other model is refused. |
+| `cloud_image_workers` | integer | `2` | Cloud image render threads, separate from the krea2 ones, so cloud renders never wait behind krea2 work. None run while `cloud_models` is empty. |
 | `clip_workers` | integer | `8` | The most clips on the clip servers at once. `0` is treated as `1`. See below. |
 | `clip_timeout_secs` | integer | `600` | Seconds a clip may spend rendering before it is interrupted. Time spent waiting in the server's own queue does not count. A timeout uses one attempt. |
 | `identity` | string | `"subtexture"` | `"subtexture"` checks bearer tokens against `identity/jwks.json`. `"off"` ignores every `Authorization` header. Any other value stops horaed at start. |
@@ -77,10 +79,18 @@ pan_url = "http://127.0.0.1:7403"
 deliver = true
 max_attempts = 3
 image_workers = 1
+cloud_image_workers = 2
 clip_workers = 8
 clip_timeout_secs = 600
 identity = "subtexture"
+
+[cloud_models]
+"qwen-image" = "dashscope"
 ```
+
+A cloud render goes through Iris to Arke, which adds the API key: horaed
+submits `{render_url}/gen/{kind}/pick/...`, polls the task, and downloads the
+result links itself. The only kind horaed speaks today is `dashscope`.
 
 ## Shared `config.toml`
 

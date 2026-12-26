@@ -4,6 +4,7 @@
 pub mod access;
 pub mod api;
 pub mod clip;
+pub mod cloud;
 pub mod config;
 pub mod copia;
 pub mod enqueue;
