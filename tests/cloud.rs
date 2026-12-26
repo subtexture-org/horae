@@ -39,7 +39,7 @@ async fn task(State(f): State<Fake>) -> Json<Value> {
         return Json(json!({ "output": { "task_id": "task-1", "task_status": "RUNNING" } }));
     }
     let url = format!("{}/signed/result.png", f.base.lock().unwrap());
-    Json(json!({ "output": { "task_id": "task-1", "task_status": "SUCCEEDED", "results": [{ "url": url }] } }))
+    Json(json!({ "output": { "task_id": "task-1", "task_status": "SUCCEEDED", "choices": [{ "message": { "role": "assistant", "content": [{ "type": "image", "image": url }] } }] } }))
 }
 
 async fn result() -> Vec<u8> { png() }
@@ -48,8 +48,8 @@ async fn result() -> Vec<u8> { png() }
 async fn a_cloud_model_renders_on_its_own_lane() {
     let fake = Fake::default();
     let app = Router::new()
-        .route("/gen/dashscope/pick/services/aigc/text2image/image-synthesis", post(submit))
-        .route("/gen/dashscope/on/dashscope/tasks/task-1", get(task))
+        .route("/gen/qwencloud/pick/services/aigc/image-generation/generation", post(submit))
+        .route("/gen/qwencloud/on/qwencloud/tasks/task-1", get(task))
         .route("/signed/result.png", get(result))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -68,11 +68,11 @@ async fn a_cloud_model_renders_on_its_own_lane() {
         id: "cloudrender1".into(), title: None, description: None, created_date: at, updated_date: at,
         related_to_id: Vec::new(), process: Process::Image, origin: Origin::Direct, status: Status::Queued,
         step: Some(Step::Render), priority: 2, claimed_date: None, claimed_by: None, attempts: 0, last_error: None,
-        payload: json!({ "prompt": "a lighthouse at dusk", "model": "qwen-image", "settings": { "width": 1024, "height": 1024 } }),
+        payload: json!({ "prompt": "a lighthouse at dusk", "model": "qwen-image-3.0-pro", "settings": { "width": 1024, "height": 1024 } }),
     }).unwrap();
 
     let mut cfg = Config { render_url: base, deliver: false, ..Config::default() };
-    cfg.cloud_models.insert("qwen-image".into(), "dashscope".into());
+    cfg.cloud_models.insert("qwen-image-3.0-pro".into(), "qwencloud".into());
     let list = souls.list();
     let (c, l) = (cfg.clone(), list.clone());
     tokio::task::spawn_blocking(move || {
@@ -85,12 +85,12 @@ async fn a_cloud_model_renders_on_its_own_lane() {
 
     let (body, async_header) = fake.submitted.lock().unwrap().clone().expect("submitted");
     assert_eq!(async_header.as_deref(), Some("enable"));
-    assert_eq!(body["model"], "qwen-image");
+    assert_eq!(body["model"], "qwen-image-3.0-pro");
     assert_eq!(body["parameters"]["size"], "1024*1024");
     let item = soul.get("cloudrender1").unwrap();
     assert_eq!(item.status, Status::Queued);
     assert_eq!(item.step, Some(Step::Deliver));
-    assert_eq!(item.payload["renderModel"], "qwen-image");
+    assert_eq!(item.payload["renderModel"], "qwen-image-3.0-pro");
     let path = item.payload["spool"][0]["path"].as_str().unwrap().to_string();
     assert_eq!(std::fs::read(&path).unwrap(), png());
     std::fs::remove_dir_all(&dir).ok();

@@ -23,7 +23,7 @@ pub struct Config {
     /// How many krea2 renders run at once.
     pub image_workers: usize,
     /// Cloud image models horaed accepts beside krea2, each mapped to the
-    /// Arke kind that serves it (`"qwen-image" = "dashscope"`). Empty: only
+    /// Arke kind that serves it (`"qwen-image" = "qwencloud"`). Empty: only
     /// krea2 is accepted.
     pub cloud_models: std::collections::BTreeMap<String, String>,
     /// How many cloud renders run at once. They have their own workers, so a
@@ -247,7 +247,7 @@ mod model_tests {
         let mut cloud = std::collections::BTreeMap::new();
         assert!(check_model(&cloud, "krea2").is_ok());
         assert!(check_model(&cloud, "qwen-image").is_err());
-        cloud.insert("qwen-image".to_string(), "dashscope".to_string());
+        cloud.insert("qwen-image".to_string(), "qwencloud".to_string());
         assert!(check_model(&cloud, "qwen-image").is_ok());
         let why = check_model(&cloud, "wan").unwrap_err();
         assert!(why.contains("krea2, qwen-image"), "{why}");

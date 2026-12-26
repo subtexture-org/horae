@@ -52,7 +52,7 @@ All keys are optional and top-level.
 | `deliver` | boolean | `true` | Deliver finished media to pand. When `false`, no delivery threads run and items wait at step `deliver` with their files in `.horae/spool/`. |
 | `max_attempts` | integer | `3` | Failed attempts before an item stops at `failed`. Bounces do not count. |
 | `image_workers` | integer | `1` | krea2 image render threads. `0` is treated as `1`. |
-| `cloud_models` | table | empty | Cloud image models accepted beside krea2, each mapped to the Arke kind that serves it, e.g. `"qwen-image" = "dashscope"`. A request naming any other model is refused. |
+| `cloud_models` | table | empty | Cloud image models accepted beside krea2, each mapped to the Arke kind that serves it, e.g. `"qwen-image-3.0-pro" = "qwencloud"`. A request naming any other model is refused. |
 | `cloud_image_workers` | integer | `2` | Cloud image render threads, separate from the krea2 ones, so cloud renders never wait behind krea2 work. None run while `cloud_models` is empty. |
 | `clip_workers` | integer | `8` | The most clips on the clip servers at once. `0` is treated as `1`. See below. |
 | `clip_timeout_secs` | integer | `600` | Seconds a clip may spend rendering before it is interrupted. Time spent waiting in the server's own queue does not count. A timeout uses one attempt. |
@@ -85,12 +85,14 @@ clip_timeout_secs = 600
 identity = "subtexture"
 
 [cloud_models]
-"qwen-image" = "dashscope"
+"qwen-image-3.0-pro" = "qwencloud"
 ```
 
 A cloud render goes through Iris to Arke, which adds the API key: horaed
 submits `{render_url}/gen/{kind}/pick/...`, polls the task, and downloads the
-result links itself. The only kind horaed speaks today is `dashscope`.
+result links itself. The only kind horaed speaks today is `qwencloud`. A cloud render may take up to 10 minutes. A size over 1024×1024 pixels is scaled down to
+fit, keeping its shape (each side a multiple of 16); horaed logs the size it
+sent.
 
 ## Shared `config.toml`
 
