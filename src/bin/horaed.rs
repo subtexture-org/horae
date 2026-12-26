@@ -55,6 +55,7 @@ async fn run() -> anyhow::Result<()> {
         started: horae::item::now(),
         port: cfg.port,
         cloud_models: cfg.cloud_models.clone(),
+        sizes: cfg.sizes.clone(),
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await?;
     eprintln!("horaed: listening on http://127.0.0.1:{} (deliver to pand: {})", cfg.port, if cfg.deliver { "on" } else { "off" });

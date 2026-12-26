@@ -11,6 +11,7 @@ pub mod enqueue;
 pub mod http;
 pub mod item;
 pub mod service_token;
+pub mod sizes;
 pub mod soul;
 pub mod status;
 pub mod worker;

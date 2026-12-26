@@ -1,11 +1,12 @@
 //! horaed's routes, in the Subtexture Standard's shape `/{app}/{org}/{store}/...`
 //! (org = the soul's squad, store = its username). No hash id is shown or taken.
-//! health, whoami, stores and the interface spec are open; every route under
+//! health, whoami, stores, models and the interface spec are open; every route under
 //! a store passes the gate in `access.rs` first.
 //!
 //!   GET  /horae/health
 //!   GET  /horae/whoami                              who horaed takes the caller to be
 //!   GET  /horae/stores                              org, store, base, folder, as_of, graphs
+//!   GET  /horae/models                              accepted models, aspects, and sizes
 //!   POST /horae/{org}/{store}/queue                 add an item
 //!   GET  /horae/{org}/{store}/queue[?since=RFC3339] list items (changed since, oldest first)
 //!   GET  /horae/{org}/{store}/queue/{item}
@@ -38,6 +39,8 @@ pub struct App {
     pub port: u16,
     /// The cloud image models accepted beside krea2 (config `cloud_models`).
     pub cloud_models: std::collections::BTreeMap<String, String>,
+    /// Per-model sizes by aspect (config `sizes`).
+    pub sizes: crate::sizes::Sizes,
 }
 
 type Shared = Arc<App>;
@@ -88,7 +91,7 @@ pub fn permit(app: &App, seen: &Seen, soul: &Soul, need: crate::access::Need) ->
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "horaed", description = "Horae, the processing queue: every soul's queue on this machine, one door. Items are received, processed (image renders through Iris, clips through Iris's LTX), labelled and delivered to Pan. This document IS the interface spec."),
-    paths(health, whoami, stores, add, list, one, cancel, sparql_get, sparql_post, crate::enqueue::enqueue),
+    paths(health, whoami, stores, models, add, list, one, cancel, sparql_get, sparql_post, crate::enqueue::enqueue),
     components(schemas(crate::item::QueueItem, crate::item::Process, crate::item::Status, crate::item::Step, crate::item::Origin, NewItem,
                        crate::api::ImagePayload, crate::api::ClipPayload, crate::enqueue::Body,
                        crate::api::ErrorBody, crate::api::EnqueueRefusal, crate::api::EnqueueAnswer, crate::api::HealthResponse,
@@ -107,6 +110,7 @@ pub fn router(app: Shared) -> Router {
         .route("/horae/health", get(health))
         .route("/horae/whoami", get(whoami))
         .route("/horae/stores", get(stores))
+        .route("/horae/models", get(models))
         .route("/horae/{org}/{store}/queue", post(add).get(list))
         .route("/horae/{org}/{store}/queue/{item}", get(one))
         .route("/horae/{org}/{store}/queue/{item}/cancel", post(cancel))
@@ -158,6 +162,24 @@ async fn identify(State(app): State<Shared>, mut req: axum::extract::Request, ne
                 "the token in the Authorization header was not accepted: {}. Send a current token, or no Authorization header at all.", why.0) })),
         ).into_response(),
     }
+}
+
+#[utoipa::path(get, path = "/horae/models", tag = "meta", description = "The image models this horaed accepts, the aspects a caller may name, and each model's size for each aspect, all from horaed's config.", responses((status = 200, body = crate::api::Models)))]
+async fn models(State(app): State<Shared>) -> Response {
+    let mut ids = vec![crate::item::DEFAULT_MODEL.to_string()];
+    ids.extend(app.cloud_models.keys().cloned());
+    let mut aspects: Vec<String> = app.sizes.values().flat_map(|t| t.keys().cloned()).collect();
+    aspects.sort();
+    aspects.dedup();
+    let sizes: serde_json::Map<String, serde_json::Value> = ids.iter()
+        .map(|m| (m.clone(), serde_json::json!(app.sizes.get(m).cloned().unwrap_or_default())))
+        .collect();
+    Json(serde_json::json!({
+        "default": crate::item::DEFAULT_MODEL,
+        "models": ids,
+        "aspects": aspects,
+        "sizes": sizes,
+    })).into_response()
 }
 
 #[utoipa::path(get, path = "/horae/whoami", tag = "meta", description = "Who horaed takes the caller to be, from the bearer token (none sent: caller null).", responses((status = 200, body = crate::api::WhoAmI), (status = 401, body = crate::api::ErrorBody)))]
@@ -298,6 +320,14 @@ async fn add(State(app): State<Shared>, Path(id): Path<(String, String)>, axum::
             Some(m) if new.process == Process::Image => crate::config::check_model(&app.cloud_models, m),
             Some(_) => Err("model applies to process image only".to_string()),
             None => Err("model must be a string".to_string()),
+        };
+        if let Err(e) = checked { return error(StatusCode::UNPROCESSABLE_ENTITY, e); }
+    }
+    if let Some(aspect) = payload.get("aspect") {
+        let model = payload.get("model").and_then(|m| m.as_str()).unwrap_or(crate::item::DEFAULT_MODEL);
+        let checked = match aspect.as_str() {
+            Some(a) => crate::sizes::check(&app.sizes, model, a),
+            None => Err("aspect must be a string".to_string()),
         };
         if let Err(e) = checked { return error(StatusCode::UNPROCESSABLE_ENTITY, e); }
     }

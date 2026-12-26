@@ -53,6 +53,7 @@ All keys are optional and top-level.
 | `max_attempts` | integer | `3` | Failed attempts before an item stops at `failed`. Bounces do not count. |
 | `image_workers` | integer | `1` | krea2 image render threads. `0` is treated as `1`. |
 | `cloud_models` | table | empty | Cloud image models accepted beside krea2, each mapped to the Arke kind that serves it, e.g. `"qwen-image-3.0-pro" = "qwencloud"`. A request naming any other model is refused. |
+| `sizes` | table | empty | Per model, the size it renders at for each aspect a caller may name: `[sizes."<model>"]` with `square = "1856x1856"` and so on. Gemini models may use a ratio such as `"4:5"`; every other model needs `"<width>x<height>"`. A value that does not parse stops horaed at start. |
 | `cloud_image_workers` | integer | `2` | Cloud image render threads, separate from the krea2 ones, so cloud renders never wait behind krea2 work. None run while `cloud_models` is empty. |
 | `clip_workers` | integer | `8` | The most clips on the clip servers at once. `0` is treated as `1`. See below. |
 | `clip_timeout_secs` | integer | `600` | Seconds a clip may spend rendering before it is interrupted. Time spent waiting in the server's own queue does not count. A timeout uses one attempt. |
@@ -86,7 +87,30 @@ identity = "subtexture"
 
 [cloud_models]
 "qwen-image-3.0-pro" = "qwencloud"
+"gemini-3-pro-image" = "gemini"
+
+[sizes.krea2]
+square = "1856x1856"
+portrait = "1664x2048"
+landscape = "2048x1664"
+
+[sizes."qwen-image-3.0-pro"]
+square = "2048x2048"
+portrait = "1792x2304"
+landscape = "2304x1792"
+
+[sizes."gemini-3-pro-image"]
+square = "1:1"
+portrait = "4:5"
+landscape = "5:4"
 ```
+
+A caller names an aspect (`aspect` on `/enqueue`, `payload.aspect` on
+`/queue`); horaed refuses an aspect the model has no size for, naming the
+ones it has. The aspect turns into a size when the item renders, so a size
+changed here applies to work already waiting. Work that carries its own width
+and height, and no aspect, renders at those. `GET /horae/models` lists what is
+configured.
 
 A cloud render goes through Iris to Arke, which adds the API key: horaed
 submits `{render_url}/gen/{kind}/pick/...`, polls the task, and downloads the
