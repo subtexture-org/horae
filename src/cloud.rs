@@ -152,8 +152,8 @@ pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Val
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let s = settings(payload);
     let dim = |k: &str| s.get(k).and_then(|v| v.as_u64()).filter(|n| *n > 0);
-    // Always a shape (without one a model picks its own, often 16:9) and the
-    // 2K size, which matches krea2's scale; the default is about 1 MP.
+    // Always a shape (without one a model picks its own, often 16:9) and a
+    // size tier.
     // Gemini takes a ratio and a size tier, not pixels: the item's aspect
     // when it names one of Gemini's ratios, else the nearest to the width
     // and height.
@@ -164,9 +164,16 @@ pub(crate) fn gemini_body(payload: &serde_json::Value) -> Result<serde_json::Val
         (None, Some(w), Some(h)) => gemini_ratio(w, h),
         _ => "1:1",
     };
+    // The size tier follows the model's configured pixels: 2K for a long
+    // side above 1600, else 1K (some models, such as the Flash Lite image
+    // model, refuse 2K).
+    let tier = match (dim("width"), dim("height")) {
+        (Some(w), Some(h)) if w.max(h) <= 1600 => "1K",
+        _ => "2K",
+    };
     let mut config = serde_json::json!({
         "responseModalities": ["IMAGE"],
-        "imageConfig": { "aspectRatio": ratio, "imageSize": "2K" },
+        "imageConfig": { "aspectRatio": ratio, "imageSize": tier },
     });
     if let Some(seed) = cloud_seed(&s) {
         config["seed"] = seed.into();
@@ -282,6 +289,14 @@ mod tests {
         assert_eq!(gemini_ratio(1664, 2048), "4:5");
         assert_eq!(gemini_ratio(2048, 1664), "5:4");
         assert_eq!(gemini_ratio(1920, 1080), "16:9");
+    }
+
+    #[test]
+    fn gemini_size_tier_follows_the_configured_pixels() {
+        let big = serde_json::json!({"prompt": "p", "aspect": "3:4", "settings": {"width": 1728, "height": 2368}});
+        assert_eq!(super::gemini_body(&big).unwrap()["generationConfig"]["imageConfig"]["imageSize"], "2K");
+        let small = serde_json::json!({"prompt": "p", "aspect": "3:4", "settings": {"width": 896, "height": 1200}});
+        assert_eq!(super::gemini_body(&small).unwrap()["generationConfig"]["imageConfig"]["imageSize"], "1K");
     }
 
     #[test]
