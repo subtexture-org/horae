@@ -108,7 +108,9 @@ identity = "subtexture"
 A caller names an aspect ratio (`aspect` on `/enqueue`, `payload.aspect` on
 `/queue`); horaed refuses one the model has no size for, naming the ones it
 takes. Gemini models are configured in pixels like the rest; horaed sends
-Gemini the matching ratio at its 2K tier. The aspect turns into a size when the item renders, so a size
+Gemini the matching ratio and a size tier: 2K when the configured long side is
+over 1600 pixels, else 1K (a model that refuses 2K, such as
+`gemini-3.1-flash-lite-image`, is configured at 1K sizes). The aspect turns into a size when the item renders, so a size
 changed here applies to work already waiting. Work that carries its own width
 and height, and no aspect, renders at those. `GET /horae/image-models` lists what
 is configured.
@@ -119,7 +121,7 @@ result links itself. horaed speaks two kinds: `qwencloud` (submit a task, poll i
 results) and `gemini` (one `generateContent` call per picture, returned
 inline). Gemini takes a shape rather than a pixel size: the nearest of its
 aspect ratios to the requested width and height is sent (1:1 when none is
-asked), at Gemini's 2K size. Gemini pictures come back as JPEG at Gemini's
+asked), at the tier the configured size calls for. Gemini pictures come back as JPEG at Gemini's
 own pixel counts for that ratio. A cloud render may take up to 10 minutes. Sizes are sent as asked; a size or count a model
 refuses comes back as a failed task naming the reason.
 
