@@ -189,7 +189,7 @@ pub fn first_step(process: Process, payload: &serde_json::Value) -> Result<Optio
 /// The payload keys horaed writes itself as it works. A caller never sets
 /// them: one naming files on a render server, a job to wait on or who asked
 /// would be believed.
-pub const OWN_KEYS: [&str; 9] = ["spool", "delivered", "comfyJob", "comfyFiles", "renderedOn", "renderModel", "tokenRefused", "requestedBy", "requestedThrough"];
+pub const OWN_KEYS: [&str; 10] = ["spool", "delivered", "comfyJob", "comfyFiles", "renderedOn", "renderModel", "drawnFromPrompt", "tokenRefused", "requestedBy", "requestedThrough"];
 
 /// Make a caller's payload safe to keep: horaed's own keys are dropped, and
 /// a `momentId` must be an id (it becomes a file name and part of an

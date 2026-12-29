@@ -125,6 +125,12 @@ asked), at the tier the configured size calls for. Gemini pictures come back as 
 own pixel counts for that ratio. A cloud render may take up to 10 minutes. Sizes are sent as asked; a size or count a model
 refuses comes back as a failed task naming the reason.
 
+Qwen Cloud can rewrite a prompt with its own language model before drawing
+(`prompt_extend`). horaed turns that off, so a picture is drawn from the prompt
+as written; an item whose `settings` carry `"prompt_extend": true` asks for the
+rewrite. When the service reports the prompt it drew from, horaed keeps it on
+the item as `drawnFromPrompt`.
+
 ## Shared `config.toml`
 
 horaed reads two things from Subtexture's shared `config.toml`.

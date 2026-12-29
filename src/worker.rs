@@ -387,8 +387,8 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                     Err(why) => Err(Failure::Refused(why)),
                     Ok(()) => match (item.model(), cfg.cloud_models.get(item.model())) {
                         (_, Some(kind)) => crate::cloud::render(cfg, http, &payload, item.model(), kind, service)
-                            .map(|pics| (pics, Some(item.model().to_string()))),
-                        (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &payload, token.as_deref(), service),
+                            .map(|r| (r.pictures, Some(item.model().to_string()), r.drawn_from)),
+                        (crate::item::DEFAULT_MODEL, None) => render(cfg, http, &payload, token.as_deref(), service).map(|(p, m)| (p, m, None)),
                         (other, None) => Err(Failure::Refused(format!("model {other:?} is not configured on this horaed"))),
                     },
                 };
@@ -403,7 +403,7 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                     Err(Failure::Bounce(m)) | Err(Failure::Refused(m)) => crate::status::image_answer(false, Some(m.chars().take(400).collect())),
                 }
                 let bounced = match rendered {
-                    Ok((pngs, model)) => {
+                    Ok((pngs, model, drawn_from)) => {
                         let mut paths = Vec::new();
                         let moments = copia::moment_ids(&moment_base(&item), pngs.len());
                         for (moment, png) in moments.iter().zip(&pngs) {
@@ -420,6 +420,7 @@ pub fn pass(cfg: &Config, http: &reqwest::blocking::Client, souls: &[Arc<Soul>],
                         let r = soul.update(&item.id, |i| {
                             i.payload["spool"] = serde_json::json!(paths);
                             if let Some(m) = &model { i.payload["renderModel"] = m.clone().into(); }
+                            if let Some(p) = &drawn_from { i.payload["drawnFromPrompt"] = p.clone().into(); }
                             i.last_error = None;
                             i.moved(Status::Queued, Some(Step::Deliver));
                             Ok(())
