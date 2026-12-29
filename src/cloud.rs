@@ -79,9 +79,13 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
     let extend = s.get("prompt_extend").and_then(|v| v.as_bool()).unwrap_or(false);
     let mut parameters = serde_json::json!({ "n": image_count(payload, &s)?, "prompt_extend": extend });
     // Wan 2.7 reasons over a text-only prompt before drawing ("thinking
-    // mode", on by default at Qwen Cloud). Passed through when the settings
-    // set it, so its effect can be compared.
-    if let Some(think) = s.get("thinking_mode").and_then(|v| v.as_bool()) {
+    // mode", on by default at Qwen Cloud) and reports nothing of what it
+    // made of the prompt. Off unless the settings ask for it (per goodlux):
+    // the model draws the prompt it was given, sooner and for less.
+    let think = s.get("thinking_mode").and_then(|v| v.as_bool());
+    if model.starts_with("wan2.7") {
+        parameters["thinking_mode"] = think.unwrap_or(false).into();
+    } else if let Some(think) = think {
         parameters["thinking_mode"] = think.into();
     }
     if let Some(neg) = s.get("negative_prompt").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
@@ -370,6 +374,10 @@ mod tests {
         let asked = qwencloud_body(&serde_json::json!({ "prompt": "a lighthouse", "settings": { "prompt_extend": true } }), "m").ok().unwrap();
         assert_eq!(asked["parameters"]["prompt_extend"], true);
         assert!(plain["parameters"].get("thinking_mode").is_none());
+        let wan = qwencloud_body(&serde_json::json!({ "prompt": "p" }), "wan2.7-image").ok().unwrap();
+        assert_eq!(wan["parameters"]["thinking_mode"], false);
+        let wan_on = qwencloud_body(&serde_json::json!({ "prompt": "p", "settings": { "thinking_mode": true } }), "wan2.7-image-pro").ok().unwrap();
+        assert_eq!(wan_on["parameters"]["thinking_mode"], true);
         let off = qwencloud_body(&serde_json::json!({ "prompt": "p", "settings": { "thinking_mode": false } }), "m").ok().unwrap();
         assert_eq!(off["parameters"]["thinking_mode"], false);
     }

@@ -131,8 +131,9 @@ as written; an item whose `settings` carry `"prompt_extend": true` asks for the
 rewrite. When the service reports the prompt it drew from, horaed keeps it on
 the item as `drawnFromPrompt`.
 Wan 2.7 also reasons over a text-only prompt before drawing (`thinking_mode`,
-on by default at Qwen Cloud); an item's `settings` may set `"thinking_mode":
-false` or `true`, and horaed passes it on.
+on by default at Qwen Cloud) and reports nothing of what it made of the
+prompt. horaed turns it off for the `wan2.7` models; an item's `settings` may
+set `"thinking_mode": true` to ask for it.
 
 ## Shared `config.toml`
 
