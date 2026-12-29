@@ -42,11 +42,19 @@ pub fn resting_models(cloud_models: &std::collections::BTreeMap<String, String>)
 const POLL: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Render one item with a cloud model; the pictures' bytes, PNG, JPEG or WebP.
-pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, kind: &str, service: &ServiceToken) -> Result<Vec<Vec<u8>>, Failure> {
+/// What a cloud render gives back: the pictures' bytes (PNG, JPEG or WebP)
+/// and, when the service rewrote the prompt before drawing, the prompt it
+/// actually drew from.
+pub(crate) struct Rendered {
+    pub pictures: Vec<Vec<u8>>,
+    pub drawn_from: Option<String>,
+}
+
+/// Render one item with a cloud model.
+pub(crate) fn render(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, kind: &str, service: &ServiceToken) -> Result<Rendered, Failure> {
     match kind {
         "qwencloud" => qwencloud(cfg, http, payload, model, service, POLL, CLOUD_TIMEOUT),
-        "gemini" => gemini(cfg, http, payload, model, service),
+        "gemini" => gemini(cfg, http, payload, model, service).map(|pictures| Rendered { pictures, drawn_from: None }),
         other => Err(Failure::Refused(format!("model {model:?} is mapped to kind {other:?}, which horaed cannot speak"))),
     }
 }
@@ -65,7 +73,11 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
         .ok_or_else(|| Failure::Refused("payload has no prompt".into()))?;
     let s = settings(payload);
     let input = serde_json::json!({ "messages": [{ "role": "user", "content": [{ "text": prompt }] }] });
-    let mut parameters = serde_json::json!({ "n": image_count(payload, &s)? });
+    // Qwen Cloud rewrites prompts with its own language model unless told
+    // not to. A prompt is drawn as written unless the settings ask for the
+    // rewrite with prompt_extend: true.
+    let extend = s.get("prompt_extend").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut parameters = serde_json::json!({ "n": image_count(payload, &s)?, "prompt_extend": extend });
     if let Some(neg) = s.get("negative_prompt").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
         parameters["negative_prompt"] = neg.into();
     }
@@ -82,7 +94,7 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
     Ok(serde_json::json!({ "model": model, "input": input, "parameters": parameters }))
 }
 
-fn qwencloud(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, service: &ServiceToken, poll: Duration, limit: Duration) -> Result<Vec<Vec<u8>>, Failure> {
+fn qwencloud(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_json::Value, model: &str, service: &ServiceToken, poll: Duration, limit: Duration) -> Result<Rendered, Failure> {
     let body = qwencloud_body(payload, model)?;
     let want = body["parameters"]["n"].as_u64().unwrap_or(1) as usize;
     let base = cfg.render_url.trim_end_matches('/');
@@ -128,7 +140,21 @@ fn qwencloud(cfg: &Config, http: &reqwest::blocking::Client, payload: &serde_jso
     if urls.len() != want {
         return Err(Failure::Refused(format!("asked for {want} image(s), cloud task {task} returned {}", urls.len())));
     }
-    urls.iter().enumerate().map(|(n, url)| download(http, url, n + 1)).collect()
+    let pictures = urls.iter().enumerate().map(|(n, url)| download(http, url, n + 1)).collect::<Result<Vec<_>, _>>()?;
+    Ok(Rendered { pictures, drawn_from: drawn_from(&output) })
+}
+
+/// The rewritten prompt a finished Qwen Cloud task reports, if any: an
+/// `actual_prompt` on the output or on a result, or a text part beside the
+/// pictures.
+fn drawn_from(output: &serde_json::Value) -> Option<String> {
+    let text = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    text(output.get("actual_prompt"))
+        .or_else(|| output.get("results").and_then(|v| v.as_array()).into_iter().flatten().find_map(|r| text(r.get("actual_prompt"))))
+        .or_else(|| output.get("choices").and_then(|v| v.as_array()).into_iter().flatten()
+            .filter_map(|c| c.pointer("/message/content").and_then(|v| v.as_array())).flatten()
+            .filter(|part| part.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .find_map(|part| text(part.get("text"))))
 }
 
 /// The aspect ratios Gemini image models accept, as (name, width/height).
@@ -279,7 +305,7 @@ mod tests {
     fn body_leaves_out_what_was_not_set() {
         let payload = serde_json::json!({ "prompt": "a lighthouse", "settings": { "seed": -1 } });
         let b = qwencloud_body(&payload, "qwen-image").ok().unwrap();
-        assert_eq!(b["parameters"], serde_json::json!({ "n": 1 }));
+        assert_eq!(b["parameters"], serde_json::json!({ "n": 1, "prompt_extend": false }));
         assert!(b["parameters"].get("negative_prompt").is_none());
     }
 
@@ -329,5 +355,22 @@ mod tests {
     #[test]
     fn body_without_prompt_is_refused() {
         assert!(qwencloud_body(&serde_json::json!({}), "qwen-image").is_err());
+    }
+
+    #[test]
+    fn qwencloud_draws_as_written_unless_asked() {
+        let plain = qwencloud_body(&serde_json::json!({ "prompt": "a lighthouse" }), "m").ok().unwrap();
+        assert_eq!(plain["parameters"]["prompt_extend"], false);
+        let asked = qwencloud_body(&serde_json::json!({ "prompt": "a lighthouse", "settings": { "prompt_extend": true } }), "m").ok().unwrap();
+        assert_eq!(asked["parameters"]["prompt_extend"], true);
+    }
+
+    #[test]
+    fn a_rewritten_prompt_is_found_where_the_task_reports_it() {
+        assert_eq!(drawn_from(&serde_json::json!({ "actual_prompt": "a tall lighthouse" })).as_deref(), Some("a tall lighthouse"));
+        assert_eq!(drawn_from(&serde_json::json!({ "results": [{ "url": "u", "actual_prompt": "b" }] })).as_deref(), Some("b"));
+        let parts = serde_json::json!({ "choices": [{ "message": { "content": [{ "type": "image", "image": "u" }, { "type": "text", "text": "c" }] } }] });
+        assert_eq!(drawn_from(&parts).as_deref(), Some("c"));
+        assert_eq!(drawn_from(&serde_json::json!({ "choices": [] })), None);
     }
 }
