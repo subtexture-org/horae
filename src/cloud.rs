@@ -78,6 +78,12 @@ pub(crate) fn qwencloud_body(payload: &serde_json::Value, model: &str) -> Result
     // rewrite with prompt_extend: true.
     let extend = s.get("prompt_extend").and_then(|v| v.as_bool()).unwrap_or(false);
     let mut parameters = serde_json::json!({ "n": image_count(payload, &s)?, "prompt_extend": extend });
+    // Wan 2.7 reasons over a text-only prompt before drawing ("thinking
+    // mode", on by default at Qwen Cloud). Passed through when the settings
+    // set it, so its effect can be compared.
+    if let Some(think) = s.get("thinking_mode").and_then(|v| v.as_bool()) {
+        parameters["thinking_mode"] = think.into();
+    }
     if let Some(neg) = s.get("negative_prompt").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
         parameters["negative_prompt"] = neg.into();
     }
@@ -363,6 +369,9 @@ mod tests {
         assert_eq!(plain["parameters"]["prompt_extend"], false);
         let asked = qwencloud_body(&serde_json::json!({ "prompt": "a lighthouse", "settings": { "prompt_extend": true } }), "m").ok().unwrap();
         assert_eq!(asked["parameters"]["prompt_extend"], true);
+        assert!(plain["parameters"].get("thinking_mode").is_none());
+        let off = qwencloud_body(&serde_json::json!({ "prompt": "p", "settings": { "thinking_mode": false } }), "m").ok().unwrap();
+        assert_eq!(off["parameters"]["thinking_mode"], false);
     }
 
     #[test]

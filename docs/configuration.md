@@ -130,6 +130,9 @@ Qwen Cloud can rewrite a prompt with its own language model before drawing
 as written; an item whose `settings` carry `"prompt_extend": true` asks for the
 rewrite. When the service reports the prompt it drew from, horaed keeps it on
 the item as `drawnFromPrompt`.
+Wan 2.7 also reasons over a text-only prompt before drawing (`thinking_mode`,
+on by default at Qwen Cloud); an item's `settings` may set `"thinking_mode":
+false` or `true`, and horaed passes it on.
 
 ## Shared `config.toml`
 
